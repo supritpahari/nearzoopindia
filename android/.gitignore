@@ -12,3 +12,5 @@ GeneratedPluginRegistrant.java
 key.properties
 **/*.keystore
 **/*.jks
+# Exception: fixed dummy keystore used by every CI build.
+!app/nearzoop-dummy.keystore

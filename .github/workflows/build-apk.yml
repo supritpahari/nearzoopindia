@@ -48,44 +48,22 @@ jobs:
           fi
           ls "$ANDROID_SDK_ROOT/platforms" "$ANDROID_SDK_ROOT/build-tools" "$ANDROID_SDK_ROOT/ndk" 2>/dev/null || true
 
-      - name: Set up signing (dummy release keystore)
-        env:
-          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      # Single fixed dummy keystore, checked into the repo, so every build
+      # is signed identically. Fingerprints registered in Firebase for
+      # phone auth:
+      #   SHA1:   0F:A2:5D:DD:33:1B:B5:02:EE:B9:F5:35:B2:AD:46:A6:FF:63:E2:0B
+      #   SHA256: 48:C1:4C:74:D1:F8:4B:80:01:58:69:5D:A3:2C:72:4C:DB:45:FB:89:06:16:38:64:A2:F0:82:E5:94:DB:2C:33
+      - name: Set up signing (checked-in dummy keystore)
         run: |
-          generate_dummy() {
-            echo "::warning::Generating a fresh dummy keystore for this run (fingerprints will differ each run)."
-            keytool -genkeypair -keystore android/app/nearzoop-dummy.keystore -storepass nearzoopdummy -keypass nearzoopdummy -alias nearzoop-dummy -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Dummy, OU=Dummy, O=NearZoop Dummy, L=Dummy, ST=Dummy, C=IN"
-            STORE_PASSWORD=nearzoopdummy
-            KEY_PASSWORD=nearzoopdummy
-            KEY_ALIAS=nearzoop-dummy
-          }
-          # Use the secret keystore only if it actually decodes and opens;
-          # otherwise fall back to a dummy (bad base64 must not fail CI).
-          KEYSTORE_OK=0
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            if printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > android/app/nearzoop-dummy.keystore 2>/dev/null \
-               && [ -s android/app/nearzoop-dummy.keystore ] \
-               && keytool -list -keystore android/app/nearzoop-dummy.keystore -storepass "${STORE_PASSWORD:-nearzoopdummy}" -alias "${KEY_ALIAS:-nearzoop-dummy}" >/dev/null 2>&1; then
-              KEYSTORE_OK=1
-            else
-              echo "::warning::ANDROID_KEYSTORE_BASE64 did not decode into a usable keystore; falling back to a dummy keystore."
-              rm -f android/app/nearzoop-dummy.keystore
-            fi
-          fi
-          if [ "$KEYSTORE_OK" -ne 1 ]; then
-            generate_dummy
-          fi
+          test -f android/app/nearzoop-dummy.keystore || { echo "::error::android/app/nearzoop-dummy.keystore is missing from the repo."; exit 1; }
           cat > android/key.properties <<EOF
-          storePassword=${STORE_PASSWORD:-nearzoopdummy}
-          keyPassword=${KEY_PASSWORD:-nearzoopdummy}
-          keyAlias=${KEY_ALIAS:-nearzoop-dummy}
+          storePassword=nearzoopdummy
+          keyPassword=nearzoopdummy
+          keyAlias=nearzoop-dummy
           storeFile=nearzoop-dummy.keystore
           EOF
           echo "Keystore ready:"
-          keytool -list -v -keystore android/app/nearzoop-dummy.keystore -storepass "${STORE_PASSWORD:-nearzoopdummy}" -alias "${KEY_ALIAS:-nearzoop-dummy}" | grep -E "SHA1|SHA256" || true
+          keytool -list -v -keystore android/app/nearzoop-dummy.keystore -storepass nearzoopdummy -alias nearzoop-dummy | grep -E "SHA1|SHA256"
 
       - name: Install dependencies
         run: flutter pub get
