@@ -65,8 +65,8 @@ android {
         versionCode = flutter.versionCode
         versionName = flutter.versionName
         // Google Maps API key from /.env (see above) — referenced by the
-        // manifest as @string/google_maps_api_key.
-        resValue("string", "google_maps_api_key", mapsKey)
+        // manifest as ${googleMapsApiKey}.
+        manifestPlaceholders["googleMapsApiKey"] = mapsKey
     }
 
     signingConfigs {
