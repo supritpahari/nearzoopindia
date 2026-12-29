@@ -2,11 +2,13 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
-import 'package:maplibre_gl/maplibre_gl.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'location_service.dart';
 import 'home_screen.dart';
+import 'src/locality_search.dart';
+import 'widgets/app_motion.dart';
 import 'widgets/nearzoop_map.dart';
 import 'widgets/tap_feedback.dart';
 
@@ -18,29 +20,30 @@ class LocationSelectionScreen extends StatefulWidget {
     this.animateMapPulse = true,
     this.initialBanner = '',
     this.useRealMap = true,
+    this.initialFix,
+    this.initialRadiusKm = 2.0,
+    this.localitySearcher,
   });
 
   final bool animateMapPulse;
   final String initialBanner;
   final bool useRealMap;
 
+  /// Overrides the Nominatim locality search (widget tests inject a fake).
+  final LocalitySearcher? localitySearcher;
+
+  /// Coordinates found earlier (e.g. by the splash screen). When given,
+  /// the map opens there with the blue dot + radius circle, instead of
+  /// waiting for a fresh fix from "Use my current location".
+  final LatLng? initialFix;
+
+  /// Search radius the map/matched offers should start from.
+  final double initialRadiusKm;
+
   @override
   State<LocationSelectionScreen> createState() =>
       _LocationSelectionScreenState();
 }
-
-const List<String> _localities = <String>[
-  'Gariahat',
-  'Ballygunge',
-  'Park Street',
-  'Salt Lake',
-  'New Town',
-  'Behala',
-  'Bhowanipore',
-  'Bhukailash',
-  'Howrah',
-  'Kolkata',
-];
 
 class _LocationSelectionScreenState extends State<LocationSelectionScreen>
     with SingleTickerProviderStateMixin {
@@ -57,26 +60,23 @@ class _LocationSelectionScreenState extends State<LocationSelectionScreen>
   static const double _maxKm = 10.0;
   static const double _stepKm = 0.5;
 
-  double _radiusKm = 2.0;
+  late double _radiusKm;
   LatLng? _fix;
   late String _bannerText;
   bool _busy = false;
 
   // Overlays
-  bool _showPermission = false;
-  bool _precise = true;
   bool _showLocality = false;
-  String _localityQuery = '';
   String? _confirmPlace;
 
-  late final TextEditingController _searchController;
   late final AnimationController _pulseController;
 
   @override
   void initState() {
     super.initState();
+    _radiusKm = widget.initialRadiusKm;
+    _fix = widget.initialFix;
     _bannerText = widget.initialBanner;
-    _searchController = TextEditingController();
     _pulseController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1800),
@@ -97,7 +97,6 @@ class _LocationSelectionScreenState extends State<LocationSelectionScreen>
 
   @override
   void dispose() {
-    _searchController.dispose();
     _pulseController.dispose();
     super.dispose();
   }
@@ -105,15 +104,9 @@ class _LocationSelectionScreenState extends State<LocationSelectionScreen>
   String get _radiusLabel =>
       '${(_radiusKm % 1 == 0 ? _radiusKm.toStringAsFixed(0) : _radiusKm.toStringAsFixed(1))} km';
 
-  List<String> get _filteredLocalities {
-    final String q = _localityQuery.trim().toLowerCase();
-    if (q.isEmpty) return _localities;
-    return _localities
-        .where((String name) => name.toLowerCase().contains(q))
-        .toList();
-  }
-
-  Future<void> _fetchLocation({bool fromPermissionSheet = false}) async {
+  /// "Use my current location" goes straight to a fresh fix — no
+  /// permission bottom sheet (the OS prompt handles permission).
+  Future<void> _fetchLocation() async {
     if (_busy) return;
     setState(() {
       _busy = true;
@@ -130,9 +123,6 @@ class _LocationSelectionScreenState extends State<LocationSelectionScreen>
 
     switch (result.status) {
       case LocationStatus.found:
-        if (fromPermissionSheet) {
-          setState(() => _showPermission = false);
-        }
         final String place = (result.place ?? '').trim();
         if (result.lat != null && result.lng != null) {
           setState(() => _fix = LatLng(result.lat!, result.lng!));
@@ -147,7 +137,6 @@ class _LocationSelectionScreenState extends State<LocationSelectionScreen>
       case LocationStatus.serviceDisabled:
       case LocationStatus.timedOut:
       case LocationStatus.failed:
-        if (fromPermissionSheet) setState(() => _showPermission = false);
         setState(() {
           _bannerText = switch (result.status) {
             LocationStatus.insecureContext =>
@@ -240,9 +229,13 @@ class _LocationSelectionScreenState extends State<LocationSelectionScreen>
                                 ? Stack(
                                     children: [
                                       Positioned.fill(
+                                        // Non-interactable backdrop: the
+                                        // dot/circle show the fix, but the
+                                        // user can't pan/zoom it away.
                                         child: NearZoopMap(
                                           fix: _fix,
                                           radiusKm: _radiusKm,
+                                          interactive: false,
                                         ),
                                       ),
                                       ..._mapOverlays(u),
@@ -269,9 +262,12 @@ class _LocationSelectionScreenState extends State<LocationSelectionScreen>
                                               return CustomPaint(
                                                 painter: _RadiusRingPainter(
                                                   center: Offset(
-                                                      u(608.5), u(443.5)),
+                                                    u(608.5),
+                                                    u(443.5),
+                                                  ),
                                                   radius: u(
-                                                      510 * (_radiusKm / 2.0)),
+                                                    510 * (_radiusKm / 2.0),
+                                                  ),
                                                   stroke: u(9),
                                                   dash: u(25),
                                                   gap: u(20),
@@ -289,14 +285,16 @@ class _LocationSelectionScreenState extends State<LocationSelectionScreen>
                                           child: AnimatedBuilder(
                                             animation: _pulseController,
                                             builder: (context, _) {
-                                              final double glow = 1 +
+                                              final double glow =
+                                                  1 +
                                                   _pulseController.value * 0.15;
                                               return Transform.scale(
                                                 scale: glow,
                                                 child: Container(
                                                   decoration: BoxDecoration(
                                                     color: kMapBlue.withValues(
-                                                        alpha: 0.18),
+                                                      alpha: 0.18,
+                                                    ),
                                                     shape: BoxShape.circle,
                                                   ),
                                                   child: Center(
@@ -305,19 +303,20 @@ class _LocationSelectionScreenState extends State<LocationSelectionScreen>
                                                       height: u(64),
                                                       decoration:
                                                           const BoxDecoration(
-                                                        color: kWhite,
-                                                        shape: BoxShape.circle,
-                                                      ),
+                                                            color: kWhite,
+                                                            shape:
+                                                                BoxShape.circle,
+                                                          ),
                                                       child: Center(
                                                         child: Container(
                                                           width: u(50),
                                                           height: u(50),
                                                           decoration:
                                                               const BoxDecoration(
-                                                            color: kMapBlue,
-                                                            shape:
-                                                                BoxShape.circle,
-                                                          ),
+                                                                color: kMapBlue,
+                                                                shape: BoxShape
+                                                                    .circle,
+                                                              ),
                                                         ),
                                                       ),
                                                     ),
@@ -425,15 +424,15 @@ class _LocationSelectionScreenState extends State<LocationSelectionScreen>
                           width: u(1063),
                           height: u(96),
                           child: _RadiusSlider(
-                            progress: (_radiusKm - _minKm) /
-                                (_maxKm - _minKm),
+                            progress: (_radiusKm - _minKm) / (_maxKm - _minKm),
                             onChanged: (double p) {
                               final double raw = _minKm + p * (_maxKm - _minKm);
                               final double km =
                                   (raw / _stepKm).round() * _stepKm;
                               final double snapped = math.min(
-                                  _maxKm,
-                                  math.max(_minKm, km));
+                                _maxKm,
+                                math.max(_minKm, km),
+                              );
                               if (snapped != _radiusKm) {
                                 setState(() => _radiusKm = snapped);
                               }
@@ -472,7 +471,7 @@ class _LocationSelectionScreenState extends State<LocationSelectionScreen>
                           left: u(60),
                           top: u(2034),
                           child: TapFeedback.sticker(
-                            onTap: () => setState(() => _showPermission = true),
+                            onTap: () => _fetchLocation(),
                             child: _StickerButton(
                               width: u(1073),
                               height: u(161),
@@ -502,40 +501,23 @@ class _LocationSelectionScreenState extends State<LocationSelectionScreen>
                         ),
 
                         // ---- Overlays ----
-                        if (_showPermission)
-                          _PermissionSheet(
-                            u: u,
-                            precise: _precise,
-                            onPreciseChanged: (bool v) =>
-                                setState(() => _precise = v),
-                            onChoice: (String choice) {
-                              setState(() => _showPermission = false);
-                              if (choice == 'deny') {
-                                setState(() => _bannerText =
-                                    'Location access denied. Pick a locality manually.');
-                              } else {
-                                _fetchLocation(fromPermissionSheet: true);
-                              }
-                            },
-                          ),
                         if (_showLocality)
                           _LocalitySheet(
                             u: u,
-                            controller: _searchController,
-                            query: _localityQuery,
-                            localities: _filteredLocalities,
-                            onQueryChanged: (String v) =>
-                                setState(() => _localityQuery = v),
-                            onSelect: (String name) {
+                            searcher:
+                                widget.localitySearcher ?? searchLocalities,
+                            onSelect: (LocalityHit hit) {
                               setState(() {
                                 _showLocality = false;
-                                _searchController.clear();
-                                _localityQuery = '';
                                 _bannerText = '';
-                                _confirmPlace = name;
+                                // The picked locality becomes the fix, so
+                                // the map dot/circle move to it.
+                                _fix = LatLng(hit.lat, hit.lng);
+                                _confirmPlace = hit.primary;
                               });
                             },
-                            onClose: () => setState(() => _showLocality = false),
+                            onClose: () =>
+                                setState(() => _showLocality = false),
                           ),
                         if (_confirmPlace != null)
                           _ConfirmSheet(
@@ -676,10 +658,7 @@ class _SearchIcon extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return CustomPaint(
-      size: Size(size, size),
-      painter: _SearchPainter(color),
-    );
+    return CustomPaint(size: Size(size, size), painter: _SearchPainter(color));
   }
 }
 
@@ -770,10 +749,7 @@ class _StickerButton extends StatelessWidget {
 }
 
 class _RadiusSlider extends StatelessWidget {
-  const _RadiusSlider({
-    required this.progress,
-    required this.onChanged,
-  });
+  const _RadiusSlider({required this.progress, required this.onChanged});
 
   final double progress;
   final ValueChanged<double> onChanged;
@@ -782,7 +758,8 @@ class _RadiusSlider extends StatelessWidget {
   Widget build(BuildContext context) {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTapDown: (TapDownDetails d) => onChanged(d.localPosition.dx / context.size!.width),
+      onTapDown: (TapDownDetails d) =>
+          onChanged(d.localPosition.dx / context.size!.width),
       onPanUpdate: (DragUpdateDetails d) =>
           onChanged(d.localPosition.dx / context.size!.width),
       child: LayoutBuilder(
@@ -860,10 +837,7 @@ class _RadiusSlider extends StatelessWidget {
 }
 
 class _FixBanner extends StatelessWidget {
-  const _FixBanner({
-    required this.text,
-    required this.onRetry,
-  });
+  const _FixBanner({required this.text, required this.onRetry});
 
   final String text;
   final VoidCallback? onRetry;
@@ -913,332 +887,308 @@ class _FixBanner extends StatelessWidget {
   }
 }
 
-class _PermissionSheet extends StatelessWidget {
-  const _PermissionSheet({
-    required this.u,
-    required this.precise,
-    required this.onPreciseChanged,
-    required this.onChoice,
-  });
+enum _LocalityStatus { idle, searching, error }
 
-  final double Function(double) u;
-  final bool precise;
-  final ValueChanged<bool> onPreciseChanged;
-  final ValueChanged<String> onChoice;
-
-  @override
-  Widget build(BuildContext context) {
-    return Positioned.fill(
-      child: Container(
-        color: const Color(0x991B1A17),
-        alignment: Alignment.bottomCenter,
-        padding: EdgeInsets.only(
-          left: u(42),
-          right: u(42),
-          bottom: u(43),
-        ),
-        child: Container(
-          height: u(1277),
-          padding: EdgeInsets.symmetric(horizontal: u(60)),
-          decoration: BoxDecoration(
-            color: const Color(0xFFF8FAFD),
-            borderRadius: BorderRadius.circular(u(72)),
-          ),
-          child: Column(
-            children: [
-              SizedBox(height: u(80)),
-              Icon(
-                Icons.location_on_outlined,
-                size: u(70),
-                color: const Color(0xFF1A73E8),
-              ),
-              SizedBox(height: u(40)),
-              Text(
-                'Allow NearZoop to access this\ndevice’s location?',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontFamily: 'Inter',
-                  fontWeight: FontWeight.w500,
-                  fontSize: u(62),
-                  height: 1.2,
-                  color: const Color(0xFF1B1A17),
-                ),
-              ),
-              SizedBox(height: u(55)),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                children: [
-                  TapFeedback.pill(
-                    onTap: () => onPreciseChanged(true),
-                    child: Container(
-                      width: u(290),
-                      height: u(215),
-                      decoration: BoxDecoration(
-                        color: precise
-                            ? const Color(0xFFD3E3FD)
-                            : const Color(0xFFE9EEF6),
-                        border: Border.all(
-                          color: precise
-                              ? const Color(0xFF1A73E8)
-                              : Colors.transparent,
-                          width: u(6),
-                        ),
-                        borderRadius: BorderRadius.circular(u(36)),
-                      ),
-                    ),
-                  ),
-                  TapFeedback.pill(
-                    onTap: () => onPreciseChanged(false),
-                    child: Container(
-                      width: u(290),
-                      height: u(215),
-                      decoration: BoxDecoration(
-                        color: !precise
-                            ? const Color(0xFFD3E3FD)
-                            : const Color(0xFFE9EEF6),
-                        border: Border.all(
-                          color: !precise
-                              ? const Color(0xFF1A73E8)
-                              : Colors.transparent,
-                          width: u(6),
-                        ),
-                        borderRadius: BorderRadius.circular(u(36)),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              SizedBox(height: u(24)),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                children: [
-                  SizedBox(
-                    width: u(290),
-                    child: Text(
-                      'Precise',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontFamily: 'Inter',
-                        fontSize: u(46),
-                        color: const Color(0xFF1B1A17),
-                      ),
-                    ),
-                  ),
-                  SizedBox(
-                    width: u(290),
-                    child: Text(
-                      'Approximate',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontFamily: 'Inter',
-                        fontSize: u(46),
-                        color: const Color(0xFF1B1A17),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              SizedBox(height: u(50)),
-              for (final MapEntry<String, String> option in const <String, String>{
-                'while': 'While using the app',
-                'once': 'Only this time',
-                'deny': 'Don’t allow',
-              }.entries)
-                Padding(
-                  padding: EdgeInsets.only(bottom: u(22)),
-                  child: TapFeedback.link(
-                    onTap: () => onChoice(option.key),
-                    child: Container(
-                      width: double.infinity,
-                      height: u(143),
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: option.key == 'while'
-                            ? const Color(0xFFD3E3FD)
-                            : const Color(0xFFE9EEF6),
-                        borderRadius: BorderRadius.circular(u(72)),
-                      ),
-                      child: Text(
-                        option.value,
-                        style: TextStyle(
-                          fontFamily: 'Inter',
-                          fontWeight: FontWeight.w700,
-                          fontSize: u(50),
-                          color: const Color(0xFF0D0D0B),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _LocalitySheet extends StatelessWidget {
+/// Manual locality picker — a proper bottom sheet over Nominatim
+/// (OpenStreetMap, keyless), mirroring the web's picker in
+/// `Locate.tsx`: ≥3 chars, 650 ms debounce, latest response wins,
+/// "Searching…" / "Search failed — check your connection." /
+/// "No matches. Try a nearby town or a PIN code." states, results
+/// with a bold primary + muted secondary, and the OSM fine print.
+/// Picking a hit hands its coordinates to the parent (map fix).
+class _LocalitySheet extends StatefulWidget {
   const _LocalitySheet({
     required this.u,
-    required this.controller,
-    required this.query,
-    required this.localities,
-    required this.onQueryChanged,
+    required this.searcher,
     required this.onSelect,
     required this.onClose,
   });
 
   final double Function(double) u;
-  final TextEditingController controller;
-  final String query;
-  final List<String> localities;
-  final ValueChanged<String> onQueryChanged;
-  final ValueChanged<String> onSelect;
+  final LocalitySearcher searcher;
+  final ValueChanged<LocalityHit> onSelect;
   final VoidCallback onClose;
 
   @override
+  State<_LocalitySheet> createState() => _LocalitySheetState();
+}
+
+class _LocalitySheetState extends State<_LocalitySheet> {
+  final TextEditingController _controller = TextEditingController();
+  Timer? _debounce;
+  int _seq = 0;
+  _LocalityStatus _status = _LocalityStatus.idle;
+  // null = nothing searched yet; [] = searched, found nothing.
+  List<LocalityHit>? _results;
+
+  @override
+  void dispose() {
+    _debounce?.cancel();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _applyQuery(String value) {
+    final String q = value.trim();
+    if (q.length < 3) {
+      _debounce?.cancel();
+      setState(() {
+        _results = null;
+        _status = _LocalityStatus.idle;
+      });
+      return;
+    }
+    setState(() => _status = _LocalityStatus.searching);
+    final int seq = ++_seq;
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 650), () async {
+      try {
+        final List<LocalityHit> hits = await widget.searcher(q);
+        if (!mounted || seq != _seq) return;
+        setState(() {
+          _results = hits;
+          _status = _LocalityStatus.idle;
+        });
+      } catch (_) {
+        if (!mounted || seq != _seq) return;
+        setState(() => _status = _LocalityStatus.error);
+      }
+    });
+  }
+
+  void _clear() {
+    _controller.clear();
+    _applyQuery('');
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final double Function(double) u = widget.u;
+    final String query = _controller.text;
     return Positioned.fill(
-      child: Container(
-        color: const Color(0x991B1A17),
-        alignment: Alignment.bottomCenter,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onClose,
         child: Container(
-          height: u(1250),
-          padding: EdgeInsets.all(u(56)),
-          decoration: BoxDecoration(
-            color: const Color(0xFFFFF4E0),
-            borderRadius: BorderRadius.only(
-              topLeft: Radius.circular(u(60)),
-              topRight: Radius.circular(u(60)),
-            ),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      'Choose a locality',
-                      style: TextStyle(
-                        fontFamily: 'Inter',
-                        fontWeight: FontWeight.w900,
-                        fontSize: u(68),
-                        color: const Color(0xFF1B1A17),
-                      ),
-                    ),
-                  ),
-                  TapFeedback.pill(
-                    onTap: onClose,
-                    child: Padding(
-                      padding: EdgeInsets.all(u(18)),
-                      child: Icon(
-                        Icons.close,
-                        size: u(50),
-                        color: const Color(0xFF1B1A17),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              SizedBox(height: u(40)),
-              Container(
-                height: u(130),
-                padding: EdgeInsets.symmetric(horizontal: u(32)),
+          color: const Color(0x991B1A17),
+          alignment: Alignment.bottomCenter,
+          child: GestureDetector(
+            onTap: () {},
+            child: SheetSlideIn(
+              child: Container(
+                height: u(1380),
+                padding: EdgeInsets.fromLTRB(u(56), u(28), u(56), u(44)),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFFFFFFF),
-                  border: Border.all(
-                      color: const Color(0xFF1B1A17), width: u(5)),
-                  borderRadius: BorderRadius.circular(u(28)),
+                  color: const Color(0xFFFFF4E0),
+                  borderRadius: BorderRadius.only(
+                    topLeft: Radius.circular(u(56)),
+                    topRight: Radius.circular(u(56)),
+                  ),
                 ),
-                child: Row(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const _SearchIcon(
-                        size: 22, color: Color(0xFF6A6152)),
-                    SizedBox(width: u(20)),
-                    Expanded(
-                      child: TextField(
-                        controller: controller,
-                        onChanged: onQueryChanged,
-                        style: TextStyle(
-                          fontFamily: 'Inter',
-                          fontWeight: FontWeight.w600,
-                          fontSize: u(46),
-                          color: const Color(0xFF1B1A17),
-                        ),
-                        decoration: const InputDecoration(
-                          hintText: 'Search your para or locality',
-                          border: InputBorder.none,
+                    // Drag handle.
+                    Center(
+                      child: Container(
+                        width: u(120),
+                        height: u(14),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFD8CDB4),
+                          borderRadius: BorderRadius.circular(u(7)),
                         ),
                       ),
                     ),
-                  ],
-                ),
-              ),
-              SizedBox(height: u(36)),
-              Expanded(
-                child: ListView(
-                  children: [
-                    for (final String name in localities)
-                      TapFeedback.link(
-                        onTap: () => onSelect(name),
-                        child: Padding(
-                          padding: EdgeInsets.symmetric(vertical: u(28)),
-                          child: Row(
-                            children: [
-                              Icon(
-                                Icons.place_outlined,
-                                size: u(46),
-                                color: const Color(0xFFFF4B2B),
+                    SizedBox(height: u(36)),
+                    Row(
+                      children: [
+                        TapFeedback.pill(
+                          onTap: widget.onClose,
+                          child: Container(
+                            width: u(84),
+                            height: u(84),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFFFFFFF),
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: const Color(0xFF1B1A17),
+                                width: u(5),
                               ),
-                              SizedBox(width: u(22)),
-                              Text(
-                                name,
-                                style: TextStyle(
-                                  fontFamily: 'Inter',
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: u(48),
-                                  color: const Color(0xFF1B1A17),
-                                ),
-                              ),
-                            ],
+                            ),
+                            child: Icon(
+                              Icons.arrow_back_ios_new,
+                              size: u(40),
+                              color: const Color(0xFF1B1A17),
+                            ),
                           ),
                         ),
+                        SizedBox(width: u(28)),
+                        Text(
+                          'Choose a locality',
+                          style: TextStyle(
+                            fontFamily: 'Inter',
+                            fontWeight: FontWeight.w900,
+                            fontSize: u(68),
+                            color: const Color(0xFF1B1A17),
+                          ),
+                        ),
+                      ],
+                    ),
+                    SizedBox(height: u(40)),
+                    Container(
+                      height: u(130),
+                      padding: EdgeInsets.symmetric(horizontal: u(32)),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFFFFFF),
+                        border: Border.all(
+                          color: const Color(0xFF1B1A17),
+                          width: u(5),
+                        ),
+                        borderRadius: BorderRadius.circular(u(28)),
                       ),
-                    if (query.trim().isNotEmpty &&
-                        !localities.any((String n) =>
-                            n.toLowerCase() == query.trim().toLowerCase()))
-                      TapFeedback.link(
-                        onTap: () => onSelect(query.trim()),
-                        child: Padding(
-                          padding: EdgeInsets.symmetric(vertical: u(28)),
-                          child: Row(
-                            children: [
-                              Icon(
-                                Icons.search,
-                                size: u(46),
+                      child: Row(
+                        children: [
+                          _SearchIcon(
+                            size: u(46),
+                            color: const Color(0xFF6A6152),
+                          ),
+                          SizedBox(width: u(20)),
+                          Expanded(
+                            child: TextField(
+                              controller: _controller,
+                              onChanged: _applyQuery,
+                              style: TextStyle(
+                                fontFamily: 'Inter',
+                                fontWeight: FontWeight.w600,
+                                fontSize: u(46),
                                 color: const Color(0xFF1B1A17),
                               ),
-                              SizedBox(width: u(22)),
-                              Text(
-                                'Use "${query.trim()}"',
-                                style: TextStyle(
-                                  fontFamily: 'Inter',
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: u(48),
-                                  color: const Color(0xFF1B1A17),
+                              decoration: const InputDecoration(
+                                hintText: 'Locality, city or PIN code',
+                                border: InputBorder.none,
+                              ),
+                            ),
+                          ),
+                          if (query.isNotEmpty)
+                            TapFeedback.pill(
+                              onTap: _clear,
+                              child: Padding(
+                                padding: EdgeInsets.all(u(10)),
+                                child: Icon(
+                                  Icons.close,
+                                  size: u(40),
+                                  color: const Color(0xFF6A6152),
                                 ),
                               ),
-                            ],
-                          ),
-                        ),
+                            ),
+                        ],
                       ),
+                    ),
+                    SizedBox(height: u(28)),
+                    Expanded(
+                      child: ListView(
+                        children: [
+                          if (_status == _LocalityStatus.searching)
+                            _statusLine(u, 'Searching…'),
+                          if (_status == _LocalityStatus.error)
+                            _statusLine(
+                              u,
+                              'Search failed — check your connection.',
+                            ),
+                          if (_status == _LocalityStatus.idle &&
+                              _results != null &&
+                              _results!.isEmpty)
+                            _statusLine(
+                              u,
+                              'No matches. Try a nearby town or a PIN code.',
+                            ),
+                          if (_results != null)
+                            for (final LocalityHit hit in _results!)
+                              TapFeedback.link(
+                                onTap: () => widget.onSelect(hit),
+                                child: Padding(
+                                  padding: EdgeInsets.symmetric(
+                                    vertical: u(26),
+                                  ),
+                                  child: Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Icon(
+                                        Icons.place_outlined,
+                                        size: u(46),
+                                        color: const Color(0xFFFF4B2B),
+                                      ),
+                                      SizedBox(width: u(22)),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              hit.primary,
+                                              style: TextStyle(
+                                                fontFamily: 'Inter',
+                                                fontWeight: FontWeight.w700,
+                                                fontSize: u(48),
+                                                color: const Color(0xFF1B1A17),
+                                              ),
+                                            ),
+                                            if (hit.secondary.isNotEmpty)
+                                              Text(
+                                                hit.secondary,
+                                                maxLines: 2,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  fontFamily: 'Inter',
+                                                  fontWeight: FontWeight.w400,
+                                                  fontSize: u(38),
+                                                  height: 1.3,
+                                                  color: const Color(
+                                                    0xFF6A6152,
+                                                  ),
+                                                ),
+                                              ),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                        ],
+                      ),
+                    ),
+                    SizedBox(height: u(24)),
+                    Text(
+                      'Place data © OpenStreetMap contributors.',
+                      style: TextStyle(
+                        fontFamily: 'Inter',
+                        fontWeight: FontWeight.w400,
+                        fontSize: u(36),
+                        color: const Color(0xFF6A6152),
+                      ),
+                    ),
                   ],
                 ),
               ),
-            ],
+            ),
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _statusLine(double Function(double) u, String text) {
+    return Padding(
+      padding: EdgeInsets.symmetric(vertical: u(28)),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontFamily: 'Inter',
+          fontWeight: FontWeight.w500,
+          fontSize: u(42),
+          color: const Color(0xFF6A6152),
         ),
       ),
     );
@@ -1267,64 +1217,66 @@ class _ConfirmSheet extends StatelessWidget {
         color: const Color(0x991B1A17),
         alignment: Alignment.center,
         padding: EdgeInsets.symmetric(horizontal: u(60)),
-        child: Container(
-          padding: EdgeInsets.all(u(56)),
-          decoration: BoxDecoration(
-            color: const Color(0xFFFFFFFF),
-            border: Border.all(color: const Color(0xFF1B1A17), width: u(6)),
-            borderRadius: BorderRadius.circular(u(44)),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                'Is this right?',
-                style: TextStyle(
-                  fontFamily: 'Inter',
-                  fontWeight: FontWeight.w900,
-                  fontSize: u(72),
-                  color: const Color(0xFF1B1A17),
+        child: SheetSlideIn(
+          child: Container(
+            padding: EdgeInsets.all(u(56)),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFFFFFF),
+              border: Border.all(color: const Color(0xFF1B1A17), width: u(6)),
+              borderRadius: BorderRadius.circular(u(44)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'Is this right?',
+                  style: TextStyle(
+                    fontFamily: 'Inter',
+                    fontWeight: FontWeight.w900,
+                    fontSize: u(72),
+                    color: const Color(0xFF1B1A17),
+                  ),
                 ),
-              ),
-              SizedBox(height: u(24)),
-              Text(
-                'We found you near $place · $radiusLabel. Offers come from this area.',
-                style: TextStyle(
-                  fontFamily: 'Inter',
-                  fontWeight: FontWeight.w400,
-                  fontSize: u(46),
-                  height: 1.35,
-                  color: const Color(0xFF6A6152),
+                SizedBox(height: u(24)),
+                Text(
+                  'We found you near $place · $radiusLabel. Offers come from this area.',
+                  style: TextStyle(
+                    fontFamily: 'Inter',
+                    fontWeight: FontWeight.w400,
+                    fontSize: u(46),
+                    height: 1.35,
+                    color: const Color(0xFF6A6152),
+                  ),
                 ),
-              ),
-              SizedBox(height: u(50)),
-              TapFeedback.sticker(
-                onTap: onConfirm,
-                child: _StickerButton(
-                  width: double.infinity,
-                  height: u(150),
-                  filled: true,
-                  icon: const SizedBox.shrink(),
-                  label: 'Yes — use this',
-                  fontSize: u(50),
-                  labelColor: const Color(0xFFFFFFFF),
+                SizedBox(height: u(50)),
+                TapFeedback.sticker(
+                  onTap: onConfirm,
+                  child: _StickerButton(
+                    width: double.infinity,
+                    height: u(150),
+                    filled: true,
+                    icon: const SizedBox.shrink(),
+                    label: 'Yes — use this',
+                    fontSize: u(50),
+                    labelColor: const Color(0xFFFFFFFF),
+                  ),
                 ),
-              ),
-              SizedBox(height: u(24)),
-              TapFeedback.sticker(
-                onTap: onSearchLocality,
-                child: _StickerButton(
-                  width: double.infinity,
-                  height: u(150),
-                  filled: false,
-                  icon: const SizedBox.shrink(),
-                  label: 'Search locality',
-                  fontSize: u(50),
-                  labelColor: const Color(0xFF1B1A17),
+                SizedBox(height: u(24)),
+                TapFeedback.sticker(
+                  onTap: onSearchLocality,
+                  child: _StickerButton(
+                    width: double.infinity,
+                    height: u(150),
+                    filled: false,
+                    icon: const SizedBox.shrink(),
+                    label: 'Search locality',
+                    fontSize: u(50),
+                    labelColor: const Color(0xFF1B1A17),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

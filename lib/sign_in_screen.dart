@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -14,53 +16,76 @@ const Color kSignInWhite = Color(0xFFFFFFFF);
 const Color kSignInError = Color(0xFFC62F1B);
 
 /// Circular back button (white sticker) used by both sign-in screens.
+/// [diameter] and [iconSize] are design-canvas pixels scaled by the caller.
 class SignInBackButton extends StatelessWidget {
-  const SignInBackButton({super.key, required this.onTap});
+  const SignInBackButton({
+    super.key,
+    required this.onTap,
+    this.diameter = 48,
+    this.iconSize = 18,
+  });
   final VoidCallback onTap;
+  final double diameter;
+  final double iconSize;
 
   @override
   Widget build(BuildContext context) {
     return TapFeedback.sticker(
       onTap: onTap,
       child: Container(
-        width: 48,
-        height: 48,
+        width: diameter,
+        height: diameter,
         decoration: BoxDecoration(
           color: kSignInWhite,
           shape: BoxShape.circle,
-          border: Border.all(color: kSignInInk, width: 1.8),
-          boxShadow: const <BoxShadow>[
-            BoxShadow(color: kSignInInk, offset: Offset(2.5, 2.5), blurRadius: 0),
+          border: Border.all(color: kSignInInk, width: diameter * 0.055),
+          boxShadow: <BoxShadow>[
+            BoxShadow(
+              color: kSignInInk,
+              offset: Offset(diameter * 0.07, diameter * 0.07),
+              blurRadius: 0,
+            ),
           ],
         ),
-        child: const Icon(Icons.arrow_back_ios_new, size: 18, color: kSignInInk),
+        child: Icon(
+          Icons.arrow_back_ios_new,
+          size: iconSize,
+          color: kSignInInk,
+        ),
       ),
     );
   }
 }
 
 /// Top bar: back button left, \"Not now\" right (guest escape hatch).
+/// [u] scales design-canvas pixels to logical pixels.
 class SignInTopBar extends StatelessWidget {
-  const SignInTopBar({super.key, required this.onBack, required this.onSkip});
+  const SignInTopBar({
+    super.key,
+    required this.onBack,
+    required this.onSkip,
+    required this.u,
+  });
   final VoidCallback onBack;
   final VoidCallback onSkip;
+  final double Function(double) u;
 
   @override
   Widget build(BuildContext context) {
     return Row(
       children: <Widget>[
-        SignInBackButton(onTap: onBack),
+        SignInBackButton(onTap: onBack, diameter: u(119), iconSize: u(56)),
         const Spacer(),
         TapFeedback.link(
           onTap: onSkip,
-          child: const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+          child: Padding(
+            padding: EdgeInsets.symmetric(horizontal: u(18), vertical: u(24)),
             child: Text(
               'Not now',
               style: TextStyle(
                 fontFamily: 'Inter',
                 fontWeight: FontWeight.w700,
-                fontSize: 15,
+                fontSize: u(45),
                 color: kSignInMuted,
               ),
             ),
@@ -71,51 +96,135 @@ class SignInTopBar extends StatelessWidget {
   }
 }
 
-/// Primary orange sticker CTA with a busy state.
-class SignInCta extends StatelessWidget {
+/// Primary sticker CTA (orange, or white when [filled] is false) with a
+/// busy state. Press feedback is a true sticker sink: the button slides
+/// down-right into its hard ink shadow (shadow offset animates to zero)
+/// instead of scaling, matching the design's sticker language.
+/// [width]/[height]/[fontSize] are scaled logical pixels from the caller.
+class SignInCta extends StatefulWidget {
   const SignInCta({
     super.key,
     required this.label,
     required this.onTap,
+    required this.width,
+    required this.height,
+    required this.fontSize,
     this.busy = false,
+    this.filled = true,
+    this.icon,
   });
   final String label;
   final VoidCallback? onTap;
+  final double width;
+  final double height;
+  final double fontSize;
   final bool busy;
+  final bool filled;
+  final IconData? icon;
+
+  @override
+  State<SignInCta> createState() => _SignInCtaState();
+}
+
+class _SignInCtaState extends State<SignInCta>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 70),
+    reverseDuration: const Duration(milliseconds: 180),
+  );
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _down() {
+    if (widget.busy) return;
+    unawaited(HapticFeedback.lightImpact().catchError((Object _) {}));
+    _controller.forward();
+  }
+
+  void _up() => _controller.reverse();
 
   @override
   Widget build(BuildContext context) {
-    return TapFeedback.sticker(
-      onTap: busy ? null : onTap,
-      child: Container(
-        height: 58,
-        decoration: BoxDecoration(
-          color: kSignInOrange,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: kSignInInk, width: 2),
-          boxShadow: const <BoxShadow>[
-            BoxShadow(color: kSignInInk, offset: Offset(3, 3), blurRadius: 0),
-          ],
-        ),
-        alignment: Alignment.center,
-        child: busy
-            ? const SizedBox(
-                width: 22,
-                height: 22,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2.5,
-                  color: kSignInWhite,
+    final Color bg = widget.filled ? kSignInOrange : kSignInWhite;
+    final Color fg = widget.filled ? kSignInWhite : kSignInInk;
+    final double shadow = widget.height * 0.07;
+    final bool reduceMotion =
+        MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: widget.busy ? null : widget.onTap,
+      onTapDown: reduceMotion ? null : (_) => _down(),
+      onTapUp: reduceMotion ? null : (_) => _up(),
+      onTapCancel: reduceMotion ? null : _up,
+      child: AnimatedBuilder(
+        animation: _controller,
+        builder: (context, _) {
+          final double t = _controller.value;
+          return Transform.translate(
+            offset: Offset(shadow * t, shadow * t),
+            child: Container(
+              width: widget.width,
+              height: widget.height,
+              decoration: BoxDecoration(
+                color: bg,
+                borderRadius: BorderRadius.circular(widget.height * 0.2),
+                border: Border.all(
+                  color: kSignInInk,
+                  width: widget.height * 0.055,
                 ),
-              )
-            : Text(
-                label,
-                style: const TextStyle(
-                  fontFamily: 'Inter',
-                  fontWeight: FontWeight.w800,
-                  fontSize: 17,
-                  color: kSignInWhite,
-                ),
+                boxShadow: <BoxShadow>[
+                  BoxShadow(
+                    color: kSignInInk,
+                    offset: Offset(shadow * (1 - t), shadow * (1 - t)),
+                    blurRadius: 0,
+                  ),
+                ],
               ),
+              alignment: Alignment.center,
+              child: widget.busy
+                  ? SizedBox(
+                      width: widget.fontSize * 1.3,
+                      height: widget.fontSize * 1.3,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.5,
+                        color: fg,
+                      ),
+                    )
+                  : Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        if (widget.icon != null) ...<Widget>[
+                          Icon(
+                            widget.icon,
+                            size: widget.fontSize * 1.15,
+                            color: fg,
+                          ),
+                          SizedBox(width: widget.fontSize * 0.6),
+                        ],
+                        Flexible(
+                          child: Text(
+                            widget.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontFamily: 'Inter',
+                              fontWeight: FontWeight.w800,
+                              fontSize: widget.fontSize,
+                              color: fg,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+            ),
+          );
+        },
       ),
     );
   }
@@ -123,23 +232,23 @@ class SignInCta extends StatelessWidget {
 
 /// Fine print shown under both sign-in screens.
 class SignInFinePrint extends StatelessWidget {
-  const SignInFinePrint({super.key});
+  const SignInFinePrint({super.key, this.fontSize = 13.5});
+  final double fontSize;
 
   @override
   Widget build(BuildContext context) {
-    return const Text.rich(
+    return Text.rich(
       TextSpan(
         style: TextStyle(
           fontFamily: 'Inter',
           fontWeight: FontWeight.w400,
-          fontSize: 13.5,
+          fontSize: fontSize,
           height: 1.45,
           color: kSignInMuted,
         ),
         children: <TextSpan>[
           TextSpan(
-            text:
-                'You can browse every offer without an account. By continuing you agree to our ',
+            text: 'You can browse every offer without an account. By continuing you agree to our ',
           ),
           TextSpan(
             text: 'Terms',
@@ -152,6 +261,112 @@ class SignInFinePrint extends StatelessWidget {
           ),
           TextSpan(text: '.'),
         ],
+      ),
+    );
+  }
+}
+
+/// Fixed design frame shared by both sign-in screens: the 1236x2676 design
+/// canvas is scaled uniformly (like splash / onboarding / location) so the
+/// layout is identical on every device instead of reflowing like a webpage.
+/// [builder] receives `u`, the design-pixel scaler.
+class SignInFrame extends StatelessWidget {
+  const SignInFrame({super.key, required this.builder});
+  final Widget Function(double Function(double) u) builder;
+
+  static const double designWidth = 1236;
+  static const double designHeight = 2676;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: const SystemUiOverlayStyle(
+        statusBarColor: kSignInCream,
+        statusBarIconBrightness: Brightness.dark,
+        statusBarBrightness: Brightness.light,
+        systemStatusBarContrastEnforced: false,
+        systemNavigationBarColor: kSignInWhite,
+        systemNavigationBarDividerColor: Colors.transparent,
+        systemNavigationBarIconBrightness: Brightness.dark,
+        systemNavigationBarContrastEnforced: true,
+      ),
+      child: Scaffold(
+        backgroundColor: kSignInCream,
+        body: LayoutBuilder(
+          builder: (context, constraints) {
+            final EdgeInsets insets = MediaQuery.paddingOf(context);
+            final double scale = math.min(
+              (constraints.maxWidth - insets.horizontal) / (designWidth / 3),
+              (constraints.maxHeight - insets.vertical) / (designHeight / 3),
+            );
+            double u(double designPx) => designPx / 3 * scale;
+            return ColoredBox(
+              color: kSignInCream,
+              child: Padding(
+                padding: insets,
+                child: Center(
+                  child: SizedBox(
+                    width: u(designWidth),
+                    height: u(designHeight),
+                    child: builder(u),
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+/// The Indian flag from the design, drawn with shapes (saffron / white /
+/// green stripes + navy chakra) instead of the regional-indicator emoji,
+/// which renders as the letters "I" and "N" on devices without an
+/// colour-emoji font.
+class SignInIndiaFlag extends StatelessWidget {
+  const SignInIndiaFlag({super.key, required this.width, required this.height});
+  final double width;
+  final double height;
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(height * 0.14),
+      child: SizedBox(
+        width: width,
+        height: height,
+        child: Column(
+          children: <Widget>[
+            const Expanded(
+              child: SizedBox.expand(
+                child: ColoredBox(color: Color(0xFFFF9933)),
+              ),
+            ),
+            Expanded(
+              child: SizedBox.expand(
+                child: ColoredBox(
+                  color: kSignInWhite,
+                  child: Center(
+                    child: Container(
+                      width: height * 0.24,
+                      height: height * 0.24,
+                      decoration: const BoxDecoration(
+                        color: Color(0xFF06038D),
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            const Expanded(
+              child: SizedBox.expand(
+                child: ColoredBox(color: Color(0xFF138808)),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -192,7 +407,6 @@ class SignInScreen extends StatefulWidget {
   State<SignInScreen> createState() => _SignInScreenState();
 }
 
-
 class _SignInScreenState extends State<SignInScreen> {
   final TextEditingController _controller = TextEditingController();
   bool _busy = false;
@@ -226,8 +440,7 @@ class _SignInScreenState extends State<SignInScreen> {
 
   void _onChanged(String value) {
     final String digits = value.replaceAll(RegExp(r'[^0-9]'), '');
-    final String capped =
-        digits.length > 10 ? digits.substring(0, 10) : digits;
+    final String capped = digits.length > 10 ? digits.substring(0, 10) : digits;
     final String formatted = _grouped(capped);
     if (formatted != value) {
       _controller.value = TextEditingValue(
@@ -307,187 +520,221 @@ class _SignInScreenState extends State<SignInScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: kSignInCream,
-      body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(22, 14, 22, 24),
+    // Fixed design frame (1236x2676 canvas), measured from
+    // "14 _ Sign in _ phone". Content below the (real) status bar.
+    return SignInFrame(
+      builder: (double Function(double) u) {
+        return Stack(
+          clipBehavior: Clip.none,
           children: <Widget>[
-            SignInTopBar(onBack: _skip, onSkip: _skip),
-            const SizedBox(height: 26),
-            const Text(
-              'Sign in to NearZoop',
-              style: TextStyle(
-                fontFamily: 'Inter',
-                fontWeight: FontWeight.w900,
-                fontSize: 38,
-                height: 1.05,
-                letterSpacing: -1,
-                color: kSignInInk,
-              ),
+            Positioned(
+              left: u(66),
+              top: u(180),
+              width: u(1073),
+              child: SignInTopBar(onBack: _skip, onSkip: _skip, u: u),
             ),
-            const SizedBox(height: 14),
-            Text(
-              widget.subtitle,
-              style: const TextStyle(
-                fontFamily: 'Inter',
-                fontWeight: FontWeight.w400,
-                fontSize: 16,
-                height: 1.45,
-                color: kSignInMuted,
-              ),
-            ),
-            const SizedBox(height: 28),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Container(
-                  height: 58,
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  decoration: BoxDecoration(
-                    color: kSignInWhite,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: kSignInInk, width: 2),
-                    boxShadow: const <BoxShadow>[
-                      BoxShadow(
-                          color: kSignInInk,
-                          offset: Offset(3, 3),
-                          blurRadius: 0),
-                    ],
-                  ),
-                  alignment: Alignment.center,
-                  child: const Text(
-                    '\u{1F1EE} \u{1F1F3}  +91',
-                    style: TextStyle(
-                      fontFamily: 'Inter',
-                      fontWeight: FontWeight.w800,
-                      fontSize: 17,
-                      color: kSignInInk,
-                    ),
-                  ),
+            Positioned(
+              left: u(96),
+              top: u(364),
+              width: u(1043),
+              child: Text(
+                'Sign in to NearZoop',
+                maxLines: 1,
+                style: TextStyle(
+                  fontFamily: 'Inter',
+                  fontWeight: FontWeight.w900,
+                  fontSize: u(108),
+                  height: 1.05,
+                  letterSpacing: -u(3),
+                  color: kSignInInk,
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Container(
-                    height: 58,
-                    decoration: BoxDecoration(
-                      color: kSignInWhite,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: _error != null ? kSignInError : kSignInInk,
-                        width: 2,
-                      ),
-                      boxShadow: const <BoxShadow>[
-                        BoxShadow(
+              ),
+            ),
+            Positioned(
+              left: u(96),
+              top: u(529),
+              width: u(1043),
+              child: Text(
+                widget.subtitle,
+                style: TextStyle(
+                  fontFamily: 'Inter',
+                  fontWeight: FontWeight.w400,
+                  fontSize: u(48),
+                  height: 1.4,
+                  color: kSignInMuted,
+                ),
+              ),
+            ),
+            // Phone row: +91 chip (drawn flag, no emoji) + number field.
+            // Chip keeps its design width; the input is Expanded so the
+            // row always exactly fills the content width, any phone size.
+            Positioned(
+              left: u(96),
+              top: u(732),
+              width: u(1043),
+              child: Row(
+                children: <Widget>[
+                  SizedBox(
+                    width: u(251),
+                    height: u(156),
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: kSignInWhite,
+                        borderRadius: BorderRadius.circular(u(28)),
+                        border: Border.all(color: kSignInInk, width: u(6)),
+                        boxShadow: <BoxShadow>[
+                          BoxShadow(
                             color: kSignInInk,
-                            offset: Offset(3, 3),
-                            blurRadius: 0),
-                      ],
-                    ),
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    child: TextField(
-                      controller: _controller,
-                      onChanged: _onChanged,
-                      keyboardType: TextInputType.phone,
-                      inputFormatters: <TextInputFormatter>[
-                        FilteringTextInputFormatter.allow(
-                            RegExp(r'[0-9 ]')),
-                      ],
-                      style: const TextStyle(
-                        fontFamily: 'Inter',
-                        fontWeight: FontWeight.w600,
-                        fontSize: 18,
-                        letterSpacing: 0.4,
-                        color: kSignInInk,
+                            offset: Offset(u(10), u(10)),
+                            blurRadius: 0,
+                          ),
+                        ],
                       ),
-                      decoration: const InputDecoration(
-                        border: InputBorder.none,
-                        hintText: '98300 45621',
-                        hintStyle: TextStyle(
-                          fontFamily: 'Inter',
-                          fontWeight: FontWeight.w500,
-                          fontSize: 18,
-                          color: Color(0xFFB4A88F),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: <Widget>[
+                          SignInIndiaFlag(width: u(54), height: u(38)),
+                          SizedBox(width: u(18)),
+                          Text(
+                            '+91',
+                            style: TextStyle(
+                              fontFamily: 'Inter',
+                              fontWeight: FontWeight.w800,
+                              fontSize: u(48),
+                              color: kSignInInk,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  SizedBox(width: u(37)),
+                  Expanded(
+                    child: SizedBox(
+                      height: u(156),
+                      child: Container(
+                        decoration: BoxDecoration(
+                          color: kSignInWhite,
+                          borderRadius: BorderRadius.circular(u(28)),
+                          border: Border.all(
+                            color: _error != null ? kSignInError : kSignInInk,
+                            width: u(6),
+                          ),
+                          boxShadow: <BoxShadow>[
+                            BoxShadow(
+                              color: kSignInInk,
+                              offset: Offset(u(10), u(10)),
+                              blurRadius: 0,
+                            ),
+                          ],
+                        ),
+                        padding: EdgeInsets.symmetric(horizontal: u(48)),
+                        alignment: Alignment.center,
+                        child: TextField(
+                          controller: _controller,
+                          onChanged: _onChanged,
+                          keyboardType: TextInputType.phone,
+                          inputFormatters: <TextInputFormatter>[
+                            FilteringTextInputFormatter.allow(
+                              RegExp(r'[0-9 ]'),
+                            ),
+                          ],
+                          style: TextStyle(
+                            fontFamily: 'Inter',
+                            fontWeight: FontWeight.w600,
+                            fontSize: u(56),
+                            letterSpacing: u(1.2),
+                            color: kSignInInk,
+                          ),
+                          decoration: InputDecoration(
+                            border: InputBorder.none,
+                            hintText: '98300 45621',
+                            hintStyle: TextStyle(
+                              fontFamily: 'Inter',
+                              fontWeight: FontWeight.w500,
+                              fontSize: u(56),
+                              color: const Color(0xFFB4A88F),
+                            ),
+                          ),
                         ),
                       ),
                     ),
                   ),
-                ),
-              ],
-            ),
-            if (_error != null) ...<Widget>[
-              const SizedBox(height: 10),
-              Text(
-                _error!,
-                style: const TextStyle(
-                  fontFamily: 'Inter',
-                  fontWeight: FontWeight.w600,
-                  fontSize: 13.5,
-                  color: kSignInError,
-                ),
+                ],
               ),
-            ],
-            const SizedBox(height: 18),
-            SignInCta(label: 'Send OTP', onTap: _sendOtp, busy: _busy),
-            const SizedBox(height: 26),
-            Row(
-              children: <Widget>[
-                const Expanded(child: Divider(color: Color(0xFFD8CDB4))),
-                const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 14),
-                  child: Text(
-                    'or',
-                    style: TextStyle(
-                      fontFamily: 'Inter',
-                      fontWeight: FontWeight.w500,
-                      fontSize: 14,
-                      color: kSignInMuted,
-                    ),
+            ),
+            if (_error != null)
+              Positioned(
+                left: u(96),
+                top: u(902),
+                width: u(1043),
+                child: Text(
+                  _error!,
+                  style: TextStyle(
+                    fontFamily: 'Inter',
+                    fontWeight: FontWeight.w600,
+                    fontSize: u(41),
+                    color: kSignInError,
                   ),
                 ),
-                const Expanded(child: Divider(color: Color(0xFFD8CDB4))),
-              ],
-            ),
-            const SizedBox(height: 22),
-            TapFeedback.sticker(
-              onTap: _onGoogleTap,
-              child: Container(
-                height: 58,
-                decoration: BoxDecoration(
-                  color: kSignInWhite,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: kSignInInk, width: 2),
-                  boxShadow: const <BoxShadow>[
-                    BoxShadow(
-                        color: kSignInInk,
-                        offset: Offset(3, 3),
-                        blurRadius: 0),
-                  ],
-                ),
-                alignment: Alignment.center,
-                child: const Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Icon(Icons.public, size: 20, color: kSignInInk),
-                    SizedBox(width: 10),
-                    Text(
-                      'Continue with Google',
-                      style: TextStyle(
-                        fontFamily: 'Inter',
-                        fontWeight: FontWeight.w800,
-                        fontSize: 16,
-                        color: kSignInInk,
-                      ),
-                    ),
-                  ],
-                ),
+              ),
+            Positioned(
+              left: u(96),
+              top: u(956),
+              child: SignInCta(
+                label: 'Send OTP',
+                onTap: _sendOtp,
+                busy: _busy,
+                width: u(1043),
+                height: u(140),
+                fontSize: u(52),
               ),
             ),
-            const SizedBox(height: 24),
-            const SignInFinePrint(),
+            Positioned(
+              left: u(96),
+              top: u(1175),
+              width: u(1043),
+              child: Row(
+                children: <Widget>[
+                  const Expanded(child: Divider(color: Color(0xFFD8CDB4))),
+                  Padding(
+                    padding: EdgeInsets.symmetric(horizontal: u(42)),
+                    child: Text(
+                      'or',
+                      style: TextStyle(
+                        fontFamily: 'Inter',
+                        fontWeight: FontWeight.w500,
+                        fontSize: u(42),
+                        color: kSignInMuted,
+                      ),
+                    ),
+                  ),
+                  const Expanded(child: Divider(color: Color(0xFFD8CDB4))),
+                ],
+              ),
+            ),
+            Positioned(
+              left: u(96),
+              top: u(1290),
+              child: SignInCta(
+                label: 'Continue with Google',
+                onTap: _onGoogleTap,
+                filled: false,
+                icon: Icons.public,
+                width: u(1043),
+                height: u(150),
+                fontSize: u(48),
+              ),
+            ),
+            Positioned(
+              left: u(96),
+              top: u(1534),
+              width: u(1031),
+              child: SignInFinePrint(fontSize: u(41)),
+            ),
           ],
-        ),
-      ),
+        );
+      },
     );
   }
 }

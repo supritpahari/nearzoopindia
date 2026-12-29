@@ -1,7 +1,8 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
-import 'package:maplibre_gl/maplibre_gl.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'home_screen_copy.dart';
@@ -11,6 +12,7 @@ import 'data_service.dart';
 import 'phone_auth_service.dart';
 import 'search_screen.dart';
 import 'sign_in_screen.dart';
+import 'widgets/app_motion.dart';
 import 'widgets/nearzoop_map.dart';
 import 'widgets/tap_feedback.dart';
 
@@ -57,21 +59,21 @@ class HomeOffer {
   final double discount;
 
   HomeOffer copyWith({bool? saved}) => HomeOffer(
-        id: id,
-        title: title,
-        shopName: shopName,
-        category: category,
-        tileLabel: tileLabel,
-        tileSub: tileSub,
-        tileColor: tileColor,
-        tileForeground: tileForeground,
-        distanceKm: distanceKm,
-        endsLabel: endsLabel,
-        pinLabel: pinLabel,
-        offsetKm: offsetKm,
-        saved: saved ?? this.saved,
-        discount: discount,
-      );
+    id: id,
+    title: title,
+    shopName: shopName,
+    category: category,
+    tileLabel: tileLabel,
+    tileSub: tileSub,
+    tileColor: tileColor,
+    tileForeground: tileForeground,
+    distanceKm: distanceKm,
+    endsLabel: endsLabel,
+    pinLabel: pinLabel,
+    offsetKm: offsetKm,
+    saved: saved ?? this.saved,
+    discount: discount,
+  );
 }
 
 const Color _kInk = Color(0xFF1B1A17);
@@ -98,7 +100,7 @@ const List<HomeOffer> kSampleOffers = <HomeOffer>[
     distanceKm: 0.35,
     endsLabel: 'Ends today · 9:00 PM',
     pinLabel: 'BOGO',
-    offsetKm: Offset(-0.15, -0.9),
+    offsetKm: Offset(0.5, -1.25),
     discount: 50,
   ),
   HomeOffer(
@@ -112,8 +114,8 @@ const List<HomeOffer> kSampleOffers = <HomeOffer>[
     tileForeground: Color(0xFF1B1A17),
     distanceKm: 0.45,
     endsLabel: 'Ends 24 Oct',
-    pinLabel: '20%',
-    offsetKm: Offset(-0.55, 0.45),
+    pinLabel: '10',
+    offsetKm: Offset(-0.1, 0.1),
     saved: true,
     discount: 20,
   ),
@@ -129,7 +131,7 @@ const List<HomeOffer> kSampleOffers = <HomeOffer>[
     distanceKm: 0.6,
     endsLabel: 'Ends 25 Oct',
     pinLabel: '20%',
-    offsetKm: Offset(0.55, 0.75),
+    offsetKm: Offset(0.3, 0.55),
     saved: true,
     discount: 20,
   ),
@@ -145,7 +147,7 @@ const List<HomeOffer> kSampleOffers = <HomeOffer>[
     distanceKm: 0.9,
     endsLabel: 'Ends today · 11:59 PM',
     pinLabel: '₹699',
-    offsetKm: Offset(0.35, 0.95),
+    offsetKm: Offset(1.0, 0.75),
     discount: 15,
   ),
   HomeOffer(
@@ -160,7 +162,7 @@ const List<HomeOffer> kSampleOffers = <HomeOffer>[
     distanceKm: 1.1,
     endsLabel: 'Ends 26 Oct',
     pinLabel: '15%',
-    offsetKm: Offset(0.85, -0.35),
+    offsetKm: Offset(1.35, -0.85),
     discount: 15,
   ),
   HomeOffer(
@@ -174,8 +176,8 @@ const List<HomeOffer> kSampleOffers = <HomeOffer>[
     tileForeground: Color(0xFFFFFFFF),
     distanceKm: 1.3,
     endsLabel: 'Ends 27 Oct',
-    pinLabel: 'BOGO',
-    offsetKm: Offset(-0.9, -0.5),
+    pinLabel: 'B1G1',
+    offsetKm: Offset(-0.85, -0.45),
     discount: 50,
   ),
   HomeOffer(
@@ -190,7 +192,7 @@ const List<HomeOffer> kSampleOffers = <HomeOffer>[
     distanceKm: 1.6,
     endsLabel: 'Ends 28 Oct',
     pinLabel: '₹499',
-    offsetKm: Offset(-0.8, 0.85),
+    offsetKm: Offset(-0.75, 0.55),
   ),
   HomeOffer(
     id: 'sample-doi',
@@ -204,7 +206,7 @@ const List<HomeOffer> kSampleOffers = <HomeOffer>[
     distanceKm: 1.9,
     endsLabel: 'Ends 30 Oct',
     pinLabel: '2+1',
-    offsetKm: Offset(1.0, 0.6),
+    offsetKm: Offset(0.8, 0.15),
     discount: 33,
   ),
 ];
@@ -275,8 +277,9 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   static const LatLng _fallbackFix = LatLng(22.5186, 88.3655);
+  // The design rail starts at Food — "no filter" is the unselected
+  // state ('All' sentinel in [_category]), not a chip.
   static const List<String> _categories = <String>[
-    'All',
     'Food',
     'Mishti',
     'Fashion',
@@ -314,12 +317,14 @@ class _HomeScreenState extends State<HomeScreen> {
     if (widget.offers != null) {
       _offers = widget.offers!;
     } else if (widget.offerLoader != null) {
-      widget.offerLoader!().then((List<HomeOffer> loaded) {
-        if (!mounted || loaded.isEmpty) return;
-        setState(() => _offers = loaded);
-      }).catchError((Object _) {
-        // Keep the sample set — the sheet must never flash a false empty.
-      });
+      widget.offerLoader!()
+          .then((List<HomeOffer> loaded) {
+            if (!mounted || loaded.isEmpty) return;
+            setState(() => _offers = loaded);
+          })
+          .catchError((Object _) {
+            // Keep the sample set — the sheet must never flash a false empty.
+          });
     } else {
       _startLiveData();
     }
@@ -379,20 +384,22 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _subscribeFeed() {
     _feedSub?.cancel();
-    _feedSub = _data?.watchFeed(fixLat: _fix.latitude, fixLng: _fix.longitude).listen(
-      (List<HomeOffer> offers) {
-        if (!mounted) return;
-        setState(() {
-          _offers = offers;
-          _feedLive = true;
-          _feedError = false;
-        });
-      },
-      onError: (Object _) {
-        if (!mounted) return;
-        setState(() => _feedError = true);
-      },
-    );
+    _feedSub = _data
+        ?.watchFeed(fixLat: _fix.latitude, fixLng: _fix.longitude)
+        .listen(
+          (List<HomeOffer> offers) {
+            if (!mounted) return;
+            setState(() {
+              _offers = offers;
+              _feedLive = true;
+              _feedError = false;
+            });
+          },
+          onError: (Object _) {
+            if (!mounted) return;
+            setState(() => _feedError = true);
+          },
+        );
   }
 
   @override
@@ -406,12 +413,13 @@ class _HomeScreenState extends State<HomeScreen> {
 
   String get _radiusLabel {
     final double km = widget.radiusKm;
-    final String v = km % 1 == 0 ? km.toStringAsFixed(0) : km.toStringAsFixed(1);
+    final String v = km % 1 == 0
+        ? km.toStringAsFixed(0)
+        : km.toStringAsFixed(1);
     return '$v km';
   }
 
-  bool _matches(HomeOffer o) =>
-      _category == 'All' || o.category == _category;
+  bool _matches(HomeOffer o) => _category == 'All' || o.category == _category;
 
   /// The design's fixed rail, extended with any category the live feed
   /// actually carries (most-common first after the defaults).
@@ -421,13 +429,14 @@ class _HomeScreenState extends State<HomeScreen> {
     for (final HomeOffer o in _offers) {
       counts[o.category] = (counts[o.category] ?? 0) + 1;
     }
-    final List<MapEntry<String, int>> extra = counts.entries
-        .where((MapEntry<String, int> e) => !cats.contains(e.key))
-        .toList()
-      ..sort((a, b) {
-        final int byCount = b.value.compareTo(a.value);
-        return byCount != 0 ? byCount : a.key.compareTo(b.key);
-      });
+    final List<MapEntry<String, int>> extra =
+        counts.entries
+            .where((MapEntry<String, int> e) => !cats.contains(e.key))
+            .toList()
+          ..sort((a, b) {
+            final int byCount = b.value.compareTo(a.value);
+            return byCount != 0 ? byCount : a.key.compareTo(b.key);
+          });
     cats.addAll(extra.map((MapEntry<String, int> e) => e.key));
     return cats;
   }
@@ -454,13 +463,23 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   int _endsKey(String label) {
-    final RegExpMatch? m =
-        RegExp(r'(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)')
-            .firstMatch(label);
+    final RegExpMatch? m = RegExp(
+      r'(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)',
+    ).firstMatch(label);
     if (m == null) return 1 << 30;
     const List<String> months = <String>[
-      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
     ];
     final int month = months.indexOf(m.group(2)!) + 1;
     final int day = int.parse(m.group(1)!);
@@ -506,7 +525,10 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     Navigator.of(context).pushReplacement(
       MaterialPageRoute<void>(
-        builder: (_) => const LocationSelectionScreen(),
+        builder: (_) => LocationSelectionScreen(
+          initialFix: _fix,
+          initialRadiusKm: widget.radiusKm,
+        ),
       ),
     );
   }
@@ -609,11 +631,52 @@ class _HomeScreenState extends State<HomeScreen> {
                   Positioned.fill(
                     child: widget.useRealMap
                         ? NearZoopMap(fix: _fix, radiusKm: widget.radiusKm)
-                        : Image.asset(
-                            'assets/images/location_map.png',
-                            fit: BoxFit.cover,
-                            isAntiAlias: true,
-                            filterQuality: FilterQuality.high,
+                        : Stack(
+                            children: <Widget>[
+                              Positioned.fill(
+                                child: Image.asset(
+                                  'assets/images/location_map.png',
+                                  fit: BoxFit.cover,
+                                  isAntiAlias: true,
+                                  filterQuality: FilterQuality.high,
+                                ),
+                              ),
+                              // Static design-mock radius: dashed red
+                              // circle + blue dot at its centre (the real
+                              // map draws these as GeoJSON layers).
+                              Positioned.fill(
+                                child: CustomPaint(
+                                  painter: _HomeDashedCirclePainter(
+                                    center: Offset(
+                                      MediaQuery.sizeOf(context).width * 0.513,
+                                      mapHeight * 0.87,
+                                    ),
+                                    rx:
+                                        MediaQuery.sizeOf(context).width *
+                                        0.425,
+                                    ry: mapHeight * 0.32,
+                                  ),
+                                ),
+                              ),
+                              Positioned(
+                                left:
+                                    MediaQuery.sizeOf(context).width * 0.513 -
+                                    11 * u,
+                                top: mapHeight * 0.87 - 11 * u,
+                                child: Container(
+                                  width: 22 * u,
+                                  height: 22 * u,
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF2B7BF2),
+                                    shape: BoxShape.circle,
+                                    border: Border.all(
+                                      color: _kWhite,
+                                      width: 3 * u,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                   ),
                   // Offer price pills scattered inside the radius.
@@ -666,8 +729,11 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                         child: Row(
                           children: <Widget>[
-                            Icon(Icons.my_location,
-                                size: 22 * u, color: _kOrange),
+                            Icon(
+                              Icons.my_location,
+                              size: 22 * u,
+                              color: _kOrange,
+                            ),
                             SizedBox(width: 10 * u),
                             Expanded(
                               child: Column(
@@ -714,19 +780,18 @@ class _HomeScreenState extends State<HomeScreen> {
                                 ],
                               ),
                             ),
-                            Icon(Icons.keyboard_arrow_down,
-                                size: 22 * u, color: _kInk),
+                            Icon(
+                              Icons.keyboard_arrow_down,
+                              size: 22 * u,
+                              color: _kInk,
+                            ),
                           ],
                         ),
                       ),
                     ),
                   ),
                   SizedBox(width: 10 * u),
-                  _SquareButton(
-                    u: u,
-                    icon: Icons.search,
-                    onTap: _openSearch,
-                  ),
+                  _SquareButton(u: u, icon: Icons.search, onTap: _openSearch),
                   SizedBox(width: 10 * u),
                   _SquareButton(
                     u: u,
@@ -764,7 +829,10 @@ class _HomeScreenState extends State<HomeScreen> {
                         u: u,
                         label: c,
                         selected: _category == c,
-                        onTap: () => setState(() => _category = c),
+                        // Tapping the active chip clears the filter.
+                        onTap: () => setState(
+                          () => _category = _category == c ? 'All' : c,
+                        ),
                       ),
                       SizedBox(width: 8 * u),
                     ],
@@ -806,7 +874,34 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                       ),
                     ),
-                    Expanded(child: _sheetBody(u)),
+                    Expanded(
+                      child: AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 240),
+                        switchInCurve: Curves.easeOut,
+                        switchOutCurve: Curves.easeOut,
+                        transitionBuilder:
+                            (Widget child, Animation<double> anim) {
+                              final Animation<double> fade = CurvedAnimation(
+                                parent: anim,
+                                curve: Curves.easeOut,
+                              );
+                              return FadeTransition(
+                                opacity: fade,
+                                child: SlideTransition(
+                                  position: Tween<Offset>(
+                                    begin: const Offset(0, 0.04),
+                                    end: Offset.zero,
+                                  ).animate(fade),
+                                  child: child,
+                                ),
+                              );
+                            },
+                        child: KeyedSubtree(
+                          key: ValueKey<_HomeTab>(_tab),
+                          child: _sheetBody(u),
+                        ),
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -846,8 +941,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final Size size = MediaQuery.sizeOf(context);
     final double centerX = size.width / 2;
     final double centerY = mapHeight * 0.56;
-    final double pxPerKm =
-        (size.width * 0.92) / (2 * widget.radiusKm);
+    final double pxPerKm = (size.width * 0.92) / (2 * widget.radiusKm);
     final double x = centerX + o.offsetKm.dx * pxPerKm;
     final double y = centerY - o.offsetKm.dy * pxPerKm;
     return Offset(
@@ -864,7 +958,9 @@ class _HomeScreenState extends State<HomeScreen> {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: <Widget>[
-            Container(
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOut,
               width: active ? 58 * u : 44 * u,
               height: 30 * u,
               alignment: Alignment.center,
@@ -898,7 +994,11 @@ class _HomeScreenState extends State<HomeScreen> {
       case _HomeTab.you:
         return _youTab(u);
       case _HomeTab.saved:
-        return _offerList(u, emptyTitle: kCopyNothingSavedYet, emptyBody: kCopyBookmarkAnOffer);
+        return _offerList(
+          u,
+          emptyTitle: kCopyNothingSavedYet,
+          emptyBody: kCopyBookmarkAnOffer,
+        );
       case _HomeTab.nearby:
       case _HomeTab.explore:
         return _offerList(u);
@@ -924,8 +1024,8 @@ class _HomeScreenState extends State<HomeScreen> {
                       nearby
                           ? '${visible.length} offers nearby'
                           : _tab == _HomeTab.saved
-                              ? kCopySavedOffers
-                              : kCopyAllOffers,
+                          ? kCopySavedOffers
+                          : kCopyAllOffers,
                       style: TextStyle(
                         fontFamily: 'Inter',
                         fontWeight: FontWeight.w900,
@@ -937,10 +1037,14 @@ class _HomeScreenState extends State<HomeScreen> {
                     SizedBox(height: 2 * u),
                     Text(
                       nearby
-                          ? (_feedError ? kCopyCouldntLoadOffers : _feedLive ? 'Within $_radiusLabel · updated just now' : 'Loading offers near you…')
+                          ? (_feedError
+                                ? kCopyCouldntLoadOffers
+                                : _feedLive
+                                ? 'Within $_radiusLabel · updated just now'
+                                : 'Loading offers near you…')
                           : _tab == _HomeTab.saved
-                              ? kCopySavedToYourAccount
-                              : kCopyNothingToExplore,
+                          ? kCopySavedToYourAccount
+                          : kCopyNothingToExplore,
                       style: TextStyle(
                         fontFamily: 'Inter',
                         fontWeight: FontWeight.w500,
@@ -964,12 +1068,9 @@ class _HomeScreenState extends State<HomeScreen> {
                     children: <Widget>[
                       Icon(Icons.list, size: 18 * u, color: _kInk),
                       SizedBox(width: 6 * u),
+                      // Design label; tapping opens the sort sheet.
                       Text(
-                        switch (_sort) {
-                          _SortMode.nearest => kSortLabels[0],
-                          _SortMode.ending => kSortLabels[1],
-                          _SortMode.discount => kSortLabels[2],
-                        },
+                        'All',
                         style: TextStyle(
                           fontFamily: 'Inter',
                           fontWeight: FontWeight.w800,
@@ -993,13 +1094,16 @@ class _HomeScreenState extends State<HomeScreen> {
                   separatorBuilder: (_, _) => SizedBox(height: 12 * u),
                   itemBuilder: (BuildContext context, int i) {
                     final HomeOffer o = visible[i];
-                    return HomeOfferCard(
-                      u: u,
-                      offer: o,
-                      saved: _savedIds.contains(o.id),
-                      selected: o.id == _selectedOfferId,
-                      onTap: () => setState(() => _selectedOfferId = o.id),
-                      onToggleSave: () => _toggleSaved(o),
+                    return StaggerIn(
+                      delay: Duration(milliseconds: (i * 60).clamp(0, 300)),
+                      child: HomeOfferCard(
+                        u: u,
+                        offer: o,
+                        saved: _savedIds.contains(o.id),
+                        selected: o.id == _selectedOfferId,
+                        onTap: () => setState(() => _selectedOfferId = o.id),
+                        onToggleSave: () => _toggleSaved(o),
+                      ),
                     );
                   },
                 ),
@@ -1090,46 +1194,46 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 SizedBox(height: 14 * u),
                 if (_signedInPhone == null)
-                TapFeedback.sticker(
-                  onTap: () async {
-                    final bool? ok = await Navigator.of(context).push<bool>(
-                      MaterialPageRoute<bool>(
-                        builder: (_) => SignInScreen(
-                          phoneAuthService: widget.phoneAuthService,
-                        ),
-                      ),
-                    );
-                    if (!mounted) return;
-                    if (ok == true) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Signed in. Welcome to NearZoop!'),
-                          backgroundColor: _kInk,
+                  TapFeedback.sticker(
+                    onTap: () async {
+                      final bool? ok = await Navigator.of(context).push<bool>(
+                        MaterialPageRoute<bool>(
+                          builder: (_) => SignInScreen(
+                            phoneAuthService: widget.phoneAuthService,
+                          ),
                         ),
                       );
-                    }
-                  },
-                  child: Container(
-                    padding: EdgeInsets.symmetric(
-                      horizontal: 22 * u,
-                      vertical: 11 * u,
-                    ),
-                    decoration: BoxDecoration(
-                      color: _kOrange,
-                      borderRadius: BorderRadius.circular(14 * u),
-                      border: Border.all(color: _kInk, width: 1.8 * u),
-                    ),
-                    child: Text(
-                      kCopySignInButton,
-                      style: TextStyle(
-                        fontFamily: 'Inter',
-                        fontWeight: FontWeight.w800,
-                        fontSize: 15 * u,
-                        color: _kWhite,
+                      if (!mounted) return;
+                      if (ok == true) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Signed in. Welcome to NearZoop!'),
+                            backgroundColor: _kInk,
+                          ),
+                        );
+                      }
+                    },
+                    child: Container(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: 22 * u,
+                        vertical: 11 * u,
+                      ),
+                      decoration: BoxDecoration(
+                        color: _kOrange,
+                        borderRadius: BorderRadius.circular(14 * u),
+                        border: Border.all(color: _kInk, width: 1.8 * u),
+                      ),
+                      child: Text(
+                        kCopySignInButton,
+                        style: TextStyle(
+                          fontFamily: 'Inter',
+                          fontWeight: FontWeight.w800,
+                          fontSize: 15 * u,
+                          color: _kWhite,
+                        ),
                       ),
                     ),
                   ),
-                ),
                 if (_signedInPhone != null)
                   TapFeedback.sticker(
                     onTap: () async {
@@ -1153,7 +1257,11 @@ class _HomeScreenState extends State<HomeScreen> {
                         borderRadius: BorderRadius.circular(14 * u),
                         border: Border.all(color: _kInk, width: 1.8 * u),
                         boxShadow: <BoxShadow>[
-                          BoxShadow(color: _kInk, offset: Offset(3 * u, 3 * u), blurRadius: 0),
+                          BoxShadow(
+                            color: _kInk,
+                            offset: Offset(3 * u, 3 * u),
+                            blurRadius: 0,
+                          ),
                         ],
                       ),
                       child: Text(
@@ -1192,11 +1300,7 @@ class _StickerBox extends StatelessWidget {
         borderRadius: BorderRadius.circular(14 * u),
         border: Border.all(color: _kInk, width: 1.8 * u),
         boxShadow: <BoxShadow>[
-          BoxShadow(
-            color: _kInk,
-            offset: Offset(3 * u, 3 * u),
-            blurRadius: 0,
-          ),
+          BoxShadow(color: _kInk, offset: Offset(3 * u, 3 * u), blurRadius: 0),
         ],
       ),
       child: child,
@@ -1243,9 +1347,7 @@ class _SquareButton extends StatelessWidget {
               decoration: BoxDecoration(
                 color: _kOrange,
                 shape: badge > 9 ? BoxShape.rectangle : BoxShape.circle,
-                borderRadius: badge > 9
-                    ? BorderRadius.circular(10 * u)
-                    : null,
+                borderRadius: badge > 9 ? BorderRadius.circular(10 * u) : null,
                 border: Border.all(color: _kInk, width: 1.4 * u),
               ),
               child: Text(
@@ -1288,7 +1390,11 @@ class _RoundMapButton extends StatelessWidget {
           shape: BoxShape.circle,
           border: Border.all(color: _kInk, width: 1.8 * u),
           boxShadow: <BoxShadow>[
-            BoxShadow(color: _kInk, offset: Offset(2 * u, 2 * u), blurRadius: 0),
+            BoxShadow(
+              color: _kInk,
+              offset: Offset(2 * u, 2 * u),
+              blurRadius: 0,
+            ),
           ],
         ),
         child: Icon(icon, size: 22 * u, color: _kInk),
@@ -1644,4 +1750,44 @@ class _Tag extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Dashed red radius ellipse for the static design-map mock (the real
+/// map draws the same circle as a GeoJSON line layer). Drawn as short
+/// dashes around the ellipse, like the design's ring.
+class _HomeDashedCirclePainter extends CustomPainter {
+  const _HomeDashedCirclePainter({
+    required this.center,
+    required this.rx,
+    required this.ry,
+  });
+
+  final Offset center;
+  final double rx;
+  final double ry;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final Paint paint = Paint()
+      ..color = _kOrange
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.2
+      ..strokeCap = StrokeCap.round;
+    // Dashed ellipse drawn parametrically in device space, so the
+    // stroke width stays constant (a scaled canvas would fatten it).
+    const int segments = 72;
+    for (int i = 0; i < segments; i += 2) {
+      final double a0 = i / segments * 2 * math.pi;
+      final double a1 = (i + 1) / segments * 2 * math.pi;
+      canvas.drawLine(
+        Offset(center.dx + rx * math.cos(a0), center.dy + ry * math.sin(a0)),
+        Offset(center.dx + rx * math.cos(a1), center.dy + ry * math.sin(a1)),
+        paint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _HomeDashedCirclePainter old) =>
+      old.center != center || old.rx != rx || old.ry != ry;
 }

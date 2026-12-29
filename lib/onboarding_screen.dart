@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'widgets/tap_feedback.dart';
@@ -9,10 +10,21 @@ import 'location_selection_screen.dart';
 
 /// Three-page onboarding pager shown after the splash screen resolves location.
 class OnboardingScreen extends StatefulWidget {
-  const OnboardingScreen({super.key, this.initialPage = 0, this.onFinish});
+  const OnboardingScreen({
+    super.key,
+    this.initialPage = 0,
+    this.onFinish,
+    this.initialFix,
+    this.initialRadiusKm = 2.0,
+  });
 
   final int initialPage;
   final VoidCallback? onFinish;
+
+  /// Fix found before onboarding (e.g. by splash) — forwarded to the
+  /// location-selection map so it opens on the real location.
+  final LatLng? initialFix;
+  final double initialRadiusKm;
 
   @override
   State<OnboardingScreen> createState() => _OnboardingScreenState();
@@ -97,7 +109,10 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     }
     Navigator.of(context).pushReplacement(
       MaterialPageRoute<void>(
-        builder: (_) => const LocationSelectionScreen(),
+        builder: (_) => LocationSelectionScreen(
+          initialFix: widget.initialFix,
+          initialRadiusKm: widget.initialRadiusKm,
+        ),
       ),
     );
   }

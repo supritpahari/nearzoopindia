@@ -1,4 +1,3 @@
-
 import 'dart:async';
 
 import 'package:flutter/services.dart';
@@ -33,9 +32,13 @@ class _OtpScreenState extends State<OtpScreen> {
 
   final List<TextEditingController> _controllers =
       List<TextEditingController>.generate(
-          _codeLength, (_) => TextEditingController());
-  final List<FocusNode> _focusNodes =
-      List<FocusNode>.generate(_codeLength, (_) => FocusNode());
+        _codeLength,
+        (_) => TextEditingController(),
+      );
+  final List<FocusNode> _focusNodes = List<FocusNode>.generate(
+    _codeLength,
+    (_) => FocusNode(),
+  );
 
   String _verificationId = '';
   int? _resendToken;
@@ -215,26 +218,34 @@ class _OtpScreenState extends State<OtpScreen> {
     if (Navigator.of(context).canPop()) Navigator.of(context).pop(false);
   }
 
-  Widget _box(int index) {
+  Widget _box(int index, double Function(double) u) {
     final bool focused = _focusNodes[index].hasFocus;
     final bool hasError = _error != null;
-    return SizedBox(
-      width: 52,
-      height: 62,
-      child: Container(
+    // AspectRatio (144:180 from the design) so the box height follows its
+    // width at any screen size — the row below is Expanded-based, so the
+    // six boxes always fit on one line and can never wrap or overflow.
+    return AspectRatio(
+      aspectRatio: 144 / 180,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 150),
+        curve: Curves.easeOut,
         decoration: BoxDecoration(
           color: kSignInWhite,
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(u(36)),
           border: Border.all(
             color: hasError
                 ? kSignInError
                 : focused
-                    ? kSignInOrange
-                    : kSignInInk,
-            width: focused && !hasError ? 2.2 : 1.8,
+                ? kSignInOrange
+                : kSignInInk,
+            width: focused && !hasError ? u(7) : u(5.5),
           ),
-          boxShadow: const <BoxShadow>[
-            BoxShadow(color: kSignInInk, offset: Offset(2.5, 2.5), blurRadius: 0),
+          boxShadow: <BoxShadow>[
+            BoxShadow(
+              color: kSignInInk,
+              offset: Offset(u(8), u(8)),
+              blurRadius: 0,
+            ),
           ],
         ),
         alignment: Alignment.center,
@@ -244,13 +255,16 @@ class _OtpScreenState extends State<OtpScreen> {
           keyboardType: TextInputType.number,
           textAlign: TextAlign.center,
           maxLength: 6,
+          // No blinking caret — the active box is shown by its border
+          // turning orange (see the border logic above).
+          showCursor: false,
           inputFormatters: <TextInputFormatter>[
             FilteringTextInputFormatter.allow(RegExp(r'[0-9]')),
           ],
-          style: const TextStyle(
+          style: TextStyle(
             fontFamily: 'Inter',
             fontWeight: FontWeight.w800,
-            fontSize: 24,
+            fontSize: u(84),
             color: kSignInInk,
           ),
           decoration: const InputDecoration(
@@ -267,95 +281,136 @@ class _OtpScreenState extends State<OtpScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: kSignInCream,
-      body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(22, 14, 22, 24),
+    // Fixed design frame (1236x2676 canvas), measured from
+    // "14 _ Sign in _ OTP".
+    return SignInFrame(
+      builder: (double Function(double) u) {
+        return Stack(
+          clipBehavior: Clip.none,
           children: <Widget>[
-            SignInTopBar(onBack: _skip, onSkip: _skip),
-            const SizedBox(height: 26),
-            const Text(
-              'Enter the 6-digit code',
-              style: TextStyle(
-                fontFamily: 'Inter',
-                fontWeight: FontWeight.w900,
-                fontSize: 38,
-                height: 1.08,
-                letterSpacing: -1,
-                color: kSignInInk,
-              ),
+            Positioned(
+              left: u(66),
+              top: u(180),
+              width: u(1073),
+              child: SignInTopBar(onBack: _skip, onSkip: _skip, u: u),
             ),
-            const SizedBox(height: 14),
-            Text(
-              'Sent by SMS to $_masked.',
-              style: const TextStyle(
-                fontFamily: 'Inter',
-                fontWeight: FontWeight.w400,
-                fontSize: 16,
-                color: kSignInMuted,
-              ),
-            ),
-            const SizedBox(height: 28),
-            Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              children: <Widget>[for (int i = 0; i < _codeLength; i++) _box(i)],
-            ),
-            const SizedBox(height: 16),
-            if (_error != null)
-              Text(
-                _error!,
-                style: const TextStyle(
+            Positioned(
+              left: u(96),
+              top: u(400),
+              width: u(1043),
+              child: Text(
+                'Enter the 6-\ndigit code',
+                style: TextStyle(
                   fontFamily: 'Inter',
-                  fontWeight: FontWeight.w600,
-                  fontSize: 13.5,
-                  color: kSignInError,
+                  fontWeight: FontWeight.w900,
+                  fontSize: u(100),
+                  height: 1.05,
+                  letterSpacing: -u(2.5),
+                  color: kSignInInk,
                 ),
-              )
-            else if (_secondsLeft > 0)
-              Text.rich(
-                TextSpan(
-                  style: const TextStyle(
-                    fontFamily: 'Inter',
-                    fontWeight: FontWeight.w400,
-                    fontSize: 14,
-                    color: kSignInMuted,
-                  ),
-                  children: <TextSpan>[
-                    const TextSpan(text: 'Resend in '),
-                    TextSpan(
-                      text: '0:${_secondsLeft.toString().padLeft(2, '0')}',
-                      style: const TextStyle(
+              ),
+            ),
+            Positioned(
+              left: u(96),
+              top: u(652),
+              width: u(1043),
+              child: Text(
+                'Sent by SMS to $_masked.',
+                style: TextStyle(
+                  fontFamily: 'Inter',
+                  fontWeight: FontWeight.w400,
+                  fontSize: u(48),
+                  color: kSignInMuted,
+                ),
+              ),
+            ),
+            Positioned(
+              left: u(96),
+              top: u(786),
+              width: u(1043),
+              child: Row(
+                children: <Widget>[
+                  for (int i = 0; i < _codeLength; i++) ...<Widget>[
+                    if (i > 0) SizedBox(width: u(36)),
+                    // Expanded: each box takes an equal share of the
+                    // designed row width — always one row, any phone width.
+                    Expanded(child: _box(i, u)),
+                  ],
+                ],
+              ),
+            ),
+            Positioned(
+              left: u(96),
+              top: u(980),
+              width: u(1043),
+              child: _error != null
+                  ? Text(
+                      _error!,
+                      style: TextStyle(
                         fontFamily: 'Inter',
-                        fontWeight: FontWeight.w800,
-                        color: kSignInInk,
+                        fontWeight: FontWeight.w600,
+                        fontSize: u(41),
+                        color: kSignInError,
+                      ),
+                    )
+                  : _secondsLeft > 0
+                  ? Text.rich(
+                      TextSpan(
+                        style: TextStyle(
+                          fontFamily: 'Inter',
+                          fontWeight: FontWeight.w400,
+                          fontSize: u(42),
+                          color: kSignInMuted,
+                        ),
+                        children: <TextSpan>[
+                          const TextSpan(text: 'Resend in '),
+                          TextSpan(
+                            text:
+                                '0:${_secondsLeft.toString().padLeft(2, '0')}',
+                            style: const TextStyle(
+                              fontFamily: 'Inter',
+                              fontWeight: FontWeight.w800,
+                              color: kSignInInk,
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  : GestureDetector(
+                      onTap: _resend,
+                      child: Text(
+                        'Resend code',
+                        style: TextStyle(
+                          fontFamily: 'Inter',
+                          fontWeight: FontWeight.w800,
+                          fontSize: u(42),
+                          decoration: TextDecoration.underline,
+                          color: kSignInInk,
+                        ),
                       ),
                     ),
-                  ],
-                ),
-              )
-            else
-              GestureDetector(
-                onTap: _resend,
-                child: const Text(
-                  'Resend code',
-                  style: TextStyle(
-                    fontFamily: 'Inter',
-                    fontWeight: FontWeight.w800,
-                    fontSize: 14,
-                    decoration: TextDecoration.underline,
-                    color: kSignInInk,
-                  ),
-                ),
+            ),
+            Positioned(
+              left: u(96),
+              top: u(1137),
+              child: SignInCta(
+                label: 'Verify & continue',
+                onTap: _verify,
+                busy: _busy,
+                width: u(1043),
+                height: u(143),
+                fontSize: u(52),
               ),
-            const SizedBox(height: 22),
-            SignInCta(label: 'Verify & continue', onTap: _verify, busy: _busy),
-            const SizedBox(height: 24),
-            const SignInFinePrint(),
+            ),
+            Positioned(
+              left: u(96),
+              top: u(1378),
+              width: u(1031),
+              child: SignInFinePrint(fontSize: u(41)),
+            ),
           ],
-        ),
-      ),
+        );
+      },
     );
   }
 }

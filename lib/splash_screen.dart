@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'location_selection_screen.dart';
@@ -67,6 +68,10 @@ class _SplashScreenState extends State<SplashScreen>
 
   _Status _status = _Status.restoring;
   String _place = '';
+
+  /// Coordinates from the successful fix — carried through onboarding so
+  /// the location-selection map opens on the real location.
+  LatLng? _fix;
   String _blockedMessage = 'LOCATION ACCESS NEEDED · TAP TO RETRY';
   int _blockedAttempts = 0;
 
@@ -140,6 +145,9 @@ class _SplashScreenState extends State<SplashScreen>
           final String found = (result.place ?? '').trim();
           _place = found.isEmpty ? _place : found;
           _status = _Status.found;
+          if (result.lat != null && result.lng != null) {
+            _fix = LatLng(result.lat!, result.lng!);
+          }
         });
         _blockedAttempts = 0;
         _spinnerController.stop();
@@ -152,10 +160,15 @@ class _SplashScreenState extends State<SplashScreen>
           navigator.pushReplacement(
             MaterialPageRoute<void>(
               builder: (_) => OnboardingScreen(
+                initialFix: _fix,
+                initialRadiusKm: widget.radiusKm,
                 onFinish: () {
                   navigator.pushReplacement(
                     MaterialPageRoute<void>(
-                      builder: (_) => const LocationSelectionScreen(),
+                      builder: (_) => LocationSelectionScreen(
+                        initialFix: _fix,
+                        initialRadiusKm: widget.radiusKm,
+                      ),
                     ),
                   );
                 },
