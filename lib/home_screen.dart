@@ -1078,7 +1078,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 SizedBox(height: 6 * u),
                 Text(
                   _signedInPhone != null
-                      ? 'Signed in as ' + _signedInPhone! + '. Your saved offers and claimed coupons stay tied to this number.'
+                      ? 'Signed in as $_signedInPhone. Your saved offers and claimed coupons stay tied to this number.'
                       : kCopyGuestCopy,
                   style: TextStyle(
                     fontFamily: 'Inter',

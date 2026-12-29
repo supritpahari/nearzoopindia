@@ -53,7 +53,7 @@ class _OtpScreenState extends State<OtpScreen> {
     final String national = digits.length > 10
         ? digits.substring(digits.length - 10)
         : digits;
-    return '+91 ' + maskNationalNumber(national);
+    return '+91 ${maskNationalNumber(national)}';
   }
 
   @override
@@ -188,7 +188,7 @@ class _OtpScreenState extends State<OtpScreen> {
             _resendToken = resendToken;
           });
           _startCountdown();
-          showSignInSnack(context, 'New code sent to ' + _masked + '.');
+          showSignInSnack(context, 'New code sent to $_masked.');
         },
         onAutoSignedIn: (String _) {
           if (!mounted) return;
@@ -288,7 +288,7 @@ class _OtpScreenState extends State<OtpScreen> {
             ),
             const SizedBox(height: 14),
             Text(
-              'Sent by SMS to ' + _masked + '.',
+              'Sent by SMS to $_masked.',
               style: const TextStyle(
                 fontFamily: 'Inter',
                 fontWeight: FontWeight.w400,
@@ -325,8 +325,7 @@ class _OtpScreenState extends State<OtpScreen> {
                   children: <TextSpan>[
                     const TextSpan(text: 'Resend in '),
                     TextSpan(
-                      text: '0:' +
-                          _secondsLeft.toString().padLeft(2, '0'),
+                      text: '0:${_secondsLeft.toString().padLeft(2, '0')}',
                       style: const TextStyle(
                         fontFamily: 'Inter',
                         fontWeight: FontWeight.w800,
