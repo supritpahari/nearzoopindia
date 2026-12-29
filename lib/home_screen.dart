@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'home_screen_copy.dart';
 import 'location_selection_screen.dart';
@@ -289,7 +290,13 @@ class _HomeScreenState extends State<HomeScreen> {
 
   _HomeTab _tab = _HomeTab.nearby;
   String _category = 'All';
+
+  /// Bottom-sheet snap state: false = peek (map-first, selected offer),
+  /// true = raised (full list). Drag the handle to switch (see
+  /// [_sheetTop] / [_onHandlePanEnd]).
   bool _raised = false;
+  bool _dragging = false;
+  double _dragDy = 0;
   bool _fixing = false;
   _SortMode _sort = _SortMode.nearest;
 
@@ -555,6 +562,56 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  /// Handle drag: follow the finger live, then snap on release —
+  /// fling velocity wins, otherwise the nearest snap point. Dragging
+  /// down → peek (map-first), up → raised (full list).
+  void _onHandlePanStart(DragStartDetails _) {
+    setState(() => _dragging = true);
+  }
+
+  void _onHandlePanUpdate(DragUpdateDetails details) {
+    setState(() => _dragDy += details.delta.dy);
+  }
+
+  void _onHandlePanEnd(
+    DragEndDetails details,
+    double peekTop,
+    double raisedTop,
+  ) {
+    final double velocity = details.velocity.pixelsPerSecond.dy;
+    final double currentTop = (_raised ? raisedTop : peekTop) + _dragDy;
+    final double midpoint = (peekTop + raisedTop) / 2;
+    setState(() {
+      if (velocity > 250) {
+        _raised = false;
+      } else if (velocity < -250) {
+        _raised = true;
+      } else {
+        _raised = currentTop < midpoint;
+      }
+      _dragging = false;
+      _dragDy = 0;
+    });
+  }
+
+  Future<void> _openDirections(HomeOffer offer) async {
+    // Destination = the fix + the offer's east/north offset.
+    final double lat = _fix.latitude + offer.offsetKm.dy / 111.32;
+    final double lng = _fix.longitude +
+        offer.offsetKm.dx /
+            (111.32 *
+                math.max(math.cos(_fix.latitude * math.pi / 180), 0.01));
+    final Uri url = Uri.parse(
+      'https://www.google.com/maps/dir/?api=1&destination=$lat,$lng',
+    );
+    final bool ok = await launchUrl(url, mode: LaunchMode.externalApplication);
+    if (!ok && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Directions are unavailable right now.')),
+      );
+    }
+  }
+
   void _openSortSheet() {
     showModalBottomSheet<void>(
       context: context,
@@ -710,204 +767,286 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
 
-            // ---- Top chrome: location chip + search + bell ----
+            // ---- Top chrome ----
+            // Raised: location chip + search + bell. Peek (design 1):
+            // back button + "locality · radius · N offers" pill.
             Positioned(
               left: 14 * u,
               right: 14 * u,
               top: topInset + 10 * u,
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Expanded(
-                    child: _StickerBox(
-                      u: u,
-                      onTap: _editLocation,
-                      child: Padding(
-                        padding: EdgeInsets.symmetric(
-                          horizontal: 14 * u,
-                          vertical: 10 * u,
-                        ),
-                        child: Row(
-                          children: <Widget>[
-                            Icon(
-                              Icons.my_location,
-                              size: 22 * u,
-                              color: _kOrange,
-                            ),
-                            SizedBox(width: 10 * u),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                mainAxisSize: MainAxisSize.min,
+              child: _raised
+                  ? Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Expanded(
+                          child: _StickerBox(
+                            u: u,
+                            onTap: _editLocation,
+                            child: Padding(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: 14 * u,
+                                vertical: 10 * u,
+                              ),
+                              child: Row(
                                 children: <Widget>[
-                                  Text(
-                                    'YOUR LOCATION',
-                                    style: TextStyle(
-                                      fontFamily: 'IBMPlexMono',
-                                      fontWeight: FontWeight.w500,
-                                      fontSize: 11 * u,
-                                      letterSpacing: 1.6 * u,
-                                      color: _kMuted,
-                                    ),
+                                  Icon(
+                                    Icons.my_location,
+                                    size: 22 * u,
+                                    color: _kOrange,
                                   ),
-                                  SizedBox(height: 2 * u),
-                                  Row(
-                                    children: <Widget>[
-                                      Flexible(
-                                        child: Text(
-                                          _locality,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
+                                  SizedBox(width: 10 * u),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: <Widget>[
+                                        Text(
+                                          'YOUR LOCATION',
                                           style: TextStyle(
-                                            fontFamily: 'Inter',
-                                            fontWeight: FontWeight.w800,
-                                            fontSize: 17 * u,
-                                            color: _kInk,
+                                            fontFamily: 'IBMPlexMono',
+                                            fontWeight: FontWeight.w500,
+                                            fontSize: 11 * u,
+                                            letterSpacing: 1.6 * u,
+                                            color: _kMuted,
                                           ),
                                         ),
-                                      ),
-                                      Text(
-                                        ' · $_radiusLabel',
-                                        style: TextStyle(
-                                          fontFamily: 'Inter',
-                                          fontWeight: FontWeight.w600,
-                                          fontSize: 17 * u,
-                                          color: _kMuted,
+                                        SizedBox(height: 2 * u),
+                                        Row(
+                                          children: <Widget>[
+                                            Flexible(
+                                              child: Text(
+                                                _locality,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  fontFamily: 'Inter',
+                                                  fontWeight: FontWeight.w800,
+                                                  fontSize: 17 * u,
+                                                  color: _kInk,
+                                                ),
+                                              ),
+                                            ),
+                                            Text(
+                                              ' · $_radiusLabel',
+                                              style: TextStyle(
+                                                fontFamily: 'Inter',
+                                                fontWeight: FontWeight.w600,
+                                                fontSize: 17 * u,
+                                                color: _kMuted,
+                                              ),
+                                            ),
+                                          ],
                                         ),
-                                      ),
-                                    ],
+                                      ],
+                                    ),
+                                  ),
+                                  Icon(
+                                    Icons.keyboard_arrow_down,
+                                    size: 22 * u,
+                                    color: _kInk,
                                   ),
                                 ],
                               ),
                             ),
-                            Icon(
-                              Icons.keyboard_arrow_down,
-                              size: 22 * u,
-                              color: _kInk,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                  SizedBox(width: 10 * u),
-                  _SquareButton(u: u, icon: Icons.search, onTap: _openSearch),
-                  SizedBox(width: 10 * u),
-                  _SquareButton(
-                    u: u,
-                    icon: Icons.notifications_none,
-                    badge: widget.notificationCount,
-                    onTap: () {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            widget.notificationCount > 0
-                                ? '${widget.notificationCount} new offers near $_locality'
-                                : 'No new notifications',
                           ),
-                          backgroundColor: _kInk,
                         ),
-                      );
-                    },
-                  ),
-                ],
-              ),
+                        SizedBox(width: 10 * u),
+                        _SquareButton(
+                          u: u,
+                          icon: Icons.search,
+                          onTap: _openSearch,
+                        ),
+                        SizedBox(width: 10 * u),
+                        _SquareButton(
+                          u: u,
+                          icon: Icons.notifications_none,
+                          badge: widget.notificationCount,
+                          onTap: () {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  widget.notificationCount > 0
+                                      ? '${widget.notificationCount} new offers near $_locality'
+                                      : 'No new notifications',
+                                ),
+                                backgroundColor: _kInk,
+                              ),
+                            );
+                          },
+                        ),
+                      ],
+                    )
+                  : Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: <Widget>[
+                        _RoundMapButton(
+                          u: u,
+                          icon: Icons.arrow_back_ios_new,
+                          onTap: _editLocation,
+                        ),
+                        SizedBox(width: 10 * u),
+                        Expanded(
+                          child: _StickerBox(
+                            u: u,
+                            onTap: _editLocation,
+                            child: Padding(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: 14 * u,
+                                vertical: 12 * u,
+                              ),
+                              child: Row(
+                                children: <Widget>[
+                                  Icon(
+                                    Icons.place_outlined,
+                                    size: 20 * u,
+                                    color: _kOrange,
+                                  ),
+                                  SizedBox(width: 8 * u),
+                                  Flexible(
+                                    child: Text(
+                                      '$_locality · $_radiusLabel · ${_visibleOffers.length} offers',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontFamily: 'Inter',
+                                        fontWeight: FontWeight.w800,
+                                        fontSize: 16 * u,
+                                        color: _kInk,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
             ),
 
-            // ---- Category pills ----
-            Positioned(
-              left: 0,
-              right: 0,
-              top: topInset + 82 * u,
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                padding: EdgeInsets.symmetric(horizontal: 14 * u),
-                child: Row(
-                  children: <Widget>[
-                    for (final String c in _categoryOptions) ...<Widget>[
+            // ---- Category pills (peek state, on the map) ----
+            if (!_raised)
+              Positioned(
+                left: 0,
+                right: 0,
+                top: topInset + 82 * u,
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  padding: EdgeInsets.symmetric(horizontal: 14 * u),
+                  child: Row(
+                    children: <Widget>[
+                      // Filters lead pill (design 1): opens the sort sheet.
                       _CategoryChip(
                         u: u,
-                        label: c,
-                        selected: _category == c,
-                        // Tapping the active chip clears the filter.
-                        onTap: () => setState(
-                          () => _category = _category == c ? 'All' : c,
-                        ),
+                        label: _activeFilterCount > 0
+                            ? 'Filters · $_activeFilterCount'
+                            : 'Filters',
+                        selected: _activeFilterCount > 0,
+                        onTap: _openSortSheet,
                       ),
                       SizedBox(width: 8 * u),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-
-            // ---- Bottom sheet with the offer list ----
-            AnimatedPositioned(
-              duration: const Duration(milliseconds: 300),
-              curve: Curves.easeOutCubic,
-              left: 0,
-              right: 0,
-              top: _raised ? size.height * 0.14 : mapHeight - 26 * u,
-              bottom: tabBarHeight,
-              child: Container(
-                decoration: BoxDecoration(
-                  color: _kCream,
-                  border: Border.all(color: _kInk, width: 2 * u),
-                  borderRadius: BorderRadius.vertical(
-                    top: Radius.circular(26 * u),
-                  ),
-                ),
-                child: Column(
-                  children: <Widget>[
-                    GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: () => setState(() => _raised = !_raised),
-                      child: Padding(
-                        padding: EdgeInsets.only(top: 8 * u, bottom: 2 * u),
-                        child: Container(
-                          width: 44 * u,
-                          height: 5 * u,
-                          decoration: BoxDecoration(
-                            color: _kInk,
-                            borderRadius: BorderRadius.circular(3 * u),
+                      for (final String c in _categoryOptions) ...<Widget>[
+                        _CategoryChip(
+                          u: u,
+                          label: c,
+                          selected: _category == c,
+                          // Tapping the active chip clears the filter.
+                          onTap: () => setState(
+                            () => _category = _category == c ? 'All' : c,
                           ),
                         ),
-                      ),
-                    ),
-                    // Tab switches swap instantly; the incoming list's
-                    // staggered card entrance is the transition (an
-                    // AnimatedSwitcher cross-fade here ghosted against
-                    // the stagger and looked rough).
-                    Expanded(child: _sheetBody(u)),
-                  ],
-                ),
-              ),
-            ),
-
-            // ---- Bottom tab bar ----
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              height: tabBarHeight,
-              child: Container(
-                decoration: BoxDecoration(
-                  color: _kWhite,
-                  border: Border(
-                    top: BorderSide(color: _kInk, width: 2 * u),
+                        SizedBox(width: 8 * u),
+                      ],
+                    ],
                   ),
                 ),
-                padding: EdgeInsets.only(bottom: bottomInset),
-                child: Row(
-                  children: <Widget>[
-                    _tabItem(u, _HomeTab.nearby, Icons.location_on, 'Nearby'),
-                    _tabItem(u, _HomeTab.explore, Icons.grid_view, 'Explore'),
-                    _tabItem(u, _HomeTab.saved, Icons.bookmark_border, 'Saved'),
-                    _tabItem(u, _HomeTab.you, Icons.person_outline, 'You'),
-                  ],
+              ),
+
+            // ---- Bottom sheet: peek (selected offer) <-> raised (list) ----
+            Builder(
+              builder: (BuildContext context) {
+                final double peekTop = mapHeight - 26 * u;
+                final double raisedTop = size.height * 0.14;
+                final double sheetTop =
+                    ((_raised ? raisedTop : peekTop) + _dragDy).clamp(
+                      raisedTop,
+                      peekTop,
+                    );
+                final Widget sheet = Container(
+                  decoration: BoxDecoration(
+                    color: _kCream,
+                    border: Border.all(color: _kInk, width: 2 * u),
+                    borderRadius: BorderRadius.vertical(
+                      top: Radius.circular(26 * u),
+                    ),
+                  ),
+                  child: Column(
+                    children: <Widget>[
+                      _sheetHandle(u, peekTop, raisedTop),
+                      if (_raised)
+                        // Tab switches swap instantly; the incoming list's
+                        // staggered card entrance is the transition (an
+                        // AnimatedSwitcher cross-fade here ghosted against
+                        // the stagger and looked rough).
+                        Expanded(child: _sheetBody(u))
+                      else
+                        _peekBody(u),
+                    ],
+                  ),
+                );
+                if (_dragging) {
+                  // Follow the finger 1:1 while dragging (no tween lag).
+                  return Positioned(
+                    left: 0,
+                    right: 0,
+                    top: sheetTop,
+                    bottom: _raised ? tabBarHeight : 0,
+                    child: sheet,
+                  );
+                }
+                return AnimatedPositioned(
+                  duration: const Duration(milliseconds: 300),
+                  curve: Curves.easeOutCubic,
+                  left: 0,
+                  right: 0,
+                  top: sheetTop,
+                  bottom: _raised ? tabBarHeight : 0,
+                  child: sheet,
+                );
+              },
+            ),
+
+            // ---- Bottom tab bar (raised state only; peek is map-first) ----
+            if (_raised)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                height: tabBarHeight,
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: _kWhite,
+                    border: Border(
+                      top: BorderSide(color: _kInk, width: 2 * u),
+                    ),
+                  ),
+                  padding: EdgeInsets.only(bottom: bottomInset),
+                  child: Row(
+                    children: <Widget>[
+                      _tabItem(u, _HomeTab.nearby, Icons.location_on, 'Nearby'),
+                      _tabItem(u, _HomeTab.explore, Icons.grid_view, 'Explore'),
+                      _tabItem(
+                        u,
+                        _HomeTab.saved,
+                        Icons.bookmark_border,
+                        'Saved',
+                      ),
+                      _tabItem(u, _HomeTab.you, Icons.person_outline, 'You'),
+                    ],
+                  ),
                 ),
               ),
-            ),
           ],
         ),
       ),
@@ -926,6 +1065,174 @@ class _HomeScreenState extends State<HomeScreen> {
       y.clamp(120 * u, mapHeight - 30 * u),
     );
   }
+
+  /// Drag handle: drag down → peek, drag up → raised; a plain tap
+  /// toggles (same as before).
+  Widget _sheetHandle(double u, double peekTop, double raisedTop) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onPanStart: _onHandlePanStart,
+      onPanUpdate: _onHandlePanUpdate,
+      onPanEnd: (DragEndDetails d) => _onHandlePanEnd(d, peekTop, raisedTop),
+      onTap: () => setState(() => _raised = !_raised),
+      child: Padding(
+        padding: EdgeInsets.only(top: 10 * u, bottom: 8 * u),
+        child: Container(
+          width: 44 * u,
+          height: 5 * u,
+          decoration: BoxDecoration(
+            color: _kInk,
+            borderRadius: BorderRadius.circular(3 * u),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Peek body (design 1): the selected offer as a compact card over the
+  /// map, with the Directions CTA below it.
+  Widget _peekBody(double u) {
+    final HomeOffer? selected = _selectedOffer();
+    return Padding(
+      padding: EdgeInsets.fromLTRB(16 * u, 4 * u, 16 * u, 16 * u),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          if (selected != null)
+            Container(
+              decoration: BoxDecoration(
+                color: _kWhite,
+                borderRadius: BorderRadius.circular(18 * u),
+                border: Border.all(color: _kInk, width: 2 * u),
+                boxShadow: <BoxShadow>[
+                  BoxShadow(
+                    color: _kInk,
+                    offset: Offset(3 * u, 3 * u),
+                    blurRadius: 0,
+                  ),
+                ],
+              ),
+              padding: EdgeInsets.all(12 * u),
+              child: Row(
+                children: <Widget>[
+                  Container(
+                    width: 64 * u,
+                    height: 64 * u,
+                    decoration: BoxDecoration(
+                      color: selected.tileColor,
+                      borderRadius: BorderRadius.circular(12 * u),
+                    ),
+                    alignment: Alignment.center,
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: <Widget>[
+                        Text(
+                          selected.tileLabel,
+                          style: TextStyle(
+                            fontFamily: 'Inter',
+                            fontWeight: FontWeight.w900,
+                            fontSize: 20 * u,
+                            color: selected.tileForeground,
+                          ),
+                        ),
+                        Text(
+                          selected.tileSub,
+                          style: TextStyle(
+                            fontFamily: 'Inter',
+                            fontWeight: FontWeight.w700,
+                            fontSize: 9 * u,
+                            letterSpacing: 0.8 * u,
+                            color: selected.tileForeground,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  SizedBox(width: 12 * u),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          selected.title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontFamily: 'Inter',
+                            fontWeight: FontWeight.w800,
+                            fontSize: 16 * u,
+                            height: 1.15,
+                            color: _kInk,
+                          ),
+                        ),
+                        SizedBox(height: 3 * u),
+                        Text(
+                          '${selected.shopName} · ${selected.distanceKm < 1 ? '${(selected.distanceKm * 1000).round()} m' : '${selected.distanceKm.toStringAsFixed(1)} km'} · ${selected.endsLabel}',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontFamily: 'Inter',
+                            fontWeight: FontWeight.w500,
+                            fontSize: 12.5 * u,
+                            height: 1.3,
+                            color: _kMuted,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  TapFeedback.pill(
+                    onTap: () => _toggleSaved(selected),
+                    child: Container(
+                      width: 38 * u,
+                      height: 38 * u,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: _savedIds.contains(selected.id)
+                            ? _kTagAmberBg
+                            : Colors.transparent,
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(
+                        _savedIds.contains(selected.id)
+                            ? Icons.bookmark
+                            : Icons.bookmark_border,
+                        size: 20 * u,
+                        color: _savedIds.contains(selected.id)
+                            ? _kOrange
+                            : _kMuted,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          SizedBox(height: 12 * u),
+          SignInCta(
+            label: 'Directions · Google Maps',
+            onTap: selected == null ? null : () => _openDirections(selected),
+            icon: Icons.navigation_outlined,
+            width: double.infinity,
+            height: 52 * u,
+            fontSize: 16 * u,
+          ),
+        ],
+      ),
+    );
+  }
+
+  HomeOffer? _selectedOffer() {
+    final List<HomeOffer> visible = _visibleOffers;
+    if (visible.isEmpty) return null;
+    for (final HomeOffer o in visible) {
+      if (o.id == _selectedOfferId) return o;
+    }
+    return visible.first;
+  }
+
+  int get _activeFilterCount =>
+      (_category != 'All' ? 1 : 0) + (_sort != _SortMode.nearest ? 1 : 0);
 
   Widget _tabItem(double u, _HomeTab tab, IconData icon, String label) {
     final bool active = _tab == tab;
@@ -982,86 +1289,238 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  /// Explore header (design 2): title, subtitle, Filters / sort /
+  /// Category dropdowns, active-filter chips and the count line.
+  Widget _exploreHeader(double u, List<HomeOffer> visible) {
+    final int inRadius = _offers
+        .where((HomeOffer o) => o.distanceKm <= widget.radiusKm)
+        .length;
+    final String sortLabel = switch (_sort) {
+      _SortMode.nearest => kSortLabels[0],
+      _SortMode.ending => kSortLabels[1],
+      _SortMode.discount => kSortLabels[2],
+    };
+    return Padding(
+      padding: EdgeInsets.fromLTRB(18 * u, 8 * u, 14 * u, 4 * u),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            kCopyAllOffers,
+            style: TextStyle(
+              fontFamily: 'Inter',
+              fontWeight: FontWeight.w900,
+              fontSize: 30 * u,
+              letterSpacing: -0.5 * u,
+              color: _kInk,
+            ),
+          ),
+          SizedBox(height: 4 * u),
+          Text(
+            'Active offers within $_radiusLabel of $_locality',
+            style: TextStyle(
+              fontFamily: 'Inter',
+              fontWeight: FontWeight.w500,
+              fontSize: 14 * u,
+              color: _kMuted,
+            ),
+          ),
+          SizedBox(height: 12 * u),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: <Widget>[
+                _CategoryChip(
+                  u: u,
+                  label: _activeFilterCount > 0
+                      ? 'Filters · $_activeFilterCount'
+                      : 'Filters',
+                  selected: _activeFilterCount > 0,
+                  onTap: _openSortSheet,
+                ),
+                SizedBox(width: 8 * u),
+                _CategoryChip(
+                  u: u,
+                  label: sortLabel,
+                  selected: false,
+                  onTap: _openSortSheet,
+                ),
+                SizedBox(width: 8 * u),
+                _CategoryChip(
+                  u: u,
+                  label: 'Category',
+                  selected: false,
+                  onTap: _openCategorySheet,
+                ),
+              ],
+            ),
+          ),
+          if (_category != 'All' || _sort != _SortMode.nearest) ...<Widget>[
+            SizedBox(height: 10 * u),
+            Row(
+              children: <Widget>[
+                if (_category != 'All')
+                  _ActiveFilterChip(
+                    u: u,
+                    label: _category,
+                    onClear: () => setState(() => _category = 'All'),
+                  ),
+                if (_category != 'All') SizedBox(width: 8 * u),
+                TapFeedback.link(
+                  onTap: () => setState(() {
+                    _category = 'All';
+                    _sort = _SortMode.nearest;
+                  }),
+                  child: Text(
+                    'Clear all',
+                    style: TextStyle(
+                      fontFamily: 'Inter',
+                      fontWeight: FontWeight.w800,
+                      fontSize: 14 * u,
+                      color: _kOrange,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+          SizedBox(height: 10 * u),
+          Text(
+            '${visible.length} of $inRadius offers · sorted by ${sortLabel.toLowerCase()}',
+            style: TextStyle(
+              fontFamily: 'Inter',
+              fontWeight: FontWeight.w500,
+              fontSize: 13 * u,
+              color: _kMuted,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _openCategorySheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: _kCream,
+      builder: (BuildContext sheetContext) {
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              ListTile(
+                leading: Icon(
+                  _category == 'All' ? Icons.check : Icons.list,
+                  color: _kInk,
+                ),
+                title: const Text('All categories'),
+                onTap: () {
+                  setState(() => _category = 'All');
+                  Navigator.pop(sheetContext);
+                },
+              ),
+              for (final String c in _categoryOptions)
+                ListTile(
+                  leading: Icon(
+                    _category == c ? Icons.check : Icons.label_outline,
+                    color: _kInk,
+                  ),
+                  title: Text(c),
+                  onTap: () {
+                    setState(() => _category = c);
+                    Navigator.pop(sheetContext);
+                  },
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   Widget _offerList(double u, {String? emptyTitle, String? emptyBody}) {
     final List<HomeOffer> visible = _visibleOffers;
     final bool nearby = _tab == _HomeTab.nearby;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        Padding(
-          padding: EdgeInsets.fromLTRB(18 * u, 6 * u, 14 * u, 4 * u),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(
-                      nearby
-                          ? '${visible.length} offers nearby'
-                          : _tab == _HomeTab.saved
-                          ? kCopySavedOffers
-                          : kCopyAllOffers,
-                      style: TextStyle(
-                        fontFamily: 'Inter',
-                        fontWeight: FontWeight.w900,
-                        fontSize: 26 * u,
-                        letterSpacing: -0.5 * u,
-                        color: _kInk,
-                      ),
-                    ),
-                    SizedBox(height: 2 * u),
-                    Text(
-                      nearby
-                          ? (_feedError
-                                ? kCopyCouldntLoadOffers
-                                : _feedLive
-                                ? 'Within $_radiusLabel · updated just now'
-                                : 'Loading offers near you…')
-                          : _tab == _HomeTab.saved
-                          ? kCopySavedToYourAccount
-                          : kCopyNothingToExplore,
-                      style: TextStyle(
-                        fontFamily: 'Inter',
-                        fontWeight: FontWeight.w500,
-                        fontSize: 13 * u,
-                        color: _kMuted,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              _StickerBox(
-                u: u,
-                onTap: _openSortSheet,
-                child: Padding(
-                  padding: EdgeInsets.symmetric(
-                    horizontal: 14 * u,
-                    vertical: 8 * u,
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
+        if (_tab == _HomeTab.explore) _exploreHeader(u, visible),
+        if (_tab != _HomeTab.explore)
+          Padding(
+            padding: EdgeInsets.fromLTRB(18 * u, 6 * u, 14 * u, 4 * u),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      Icon(Icons.list, size: 18 * u, color: _kInk),
-                      SizedBox(width: 6 * u),
-                      // Design label; tapping opens the sort sheet.
                       Text(
-                        'All',
+                        nearby
+                            ? '${visible.length} offers nearby'
+                            : _tab == _HomeTab.saved
+                            ? kCopySavedOffers
+                            : kCopyAllOffers,
                         style: TextStyle(
                           fontFamily: 'Inter',
-                          fontWeight: FontWeight.w800,
-                          fontSize: 14 * u,
+                          fontWeight: FontWeight.w900,
+                          fontSize: 26 * u,
+                          letterSpacing: -0.5 * u,
                           color: _kInk,
+                        ),
+                      ),
+                      SizedBox(height: 2 * u),
+                      Text(
+                        nearby
+                            ? (_feedError
+                                  ? kCopyCouldntLoadOffers
+                                  : _feedLive
+                                  ? 'Within $_radiusLabel · updated just now'
+                                  : 'Loading offers near you…')
+                            : _tab == _HomeTab.saved
+                            ? kCopySavedToYourAccount
+                            : kCopyNothingToExplore,
+                        style: TextStyle(
+                          fontFamily: 'Inter',
+                          fontWeight: FontWeight.w500,
+                          fontSize: 13 * u,
+                          color: _kMuted,
                         ),
                       ),
                     ],
                   ),
                 ),
-              ),
-            ],
+                _StickerBox(
+                  u: u,
+                  onTap: _openSortSheet,
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: 14 * u,
+                      vertical: 8 * u,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Icon(Icons.list, size: 18 * u, color: _kInk),
+                        SizedBox(width: 6 * u),
+                        // Design label; tapping opens the sort sheet.
+                        Text(
+                          'All',
+                          style: TextStyle(
+                            fontFamily: 'Inter',
+                            fontWeight: FontWeight.w800,
+                            fontSize: 14 * u,
+                            color: _kInk,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
-        ),
         Expanded(
           child: visible.isEmpty
               ? _emptyState(u, emptyTitle, emptyBody)
@@ -1075,9 +1534,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       // Only the first screenful staggers; further-down
                       // items appear instantly so fast scrolling never
                       // feels laggy.
-                      delay: Duration(
-                        milliseconds: i < 8 ? i * 55 : 0,
-                      ),
+                      delay: Duration(milliseconds: i < 8 ? i * 55 : 0),
                       child: HomeOfferCard(
                         u: u,
                         offer: o,
@@ -1426,6 +1883,50 @@ class _CategoryChip extends StatelessWidget {
             fontSize: 14 * u,
             color: selected ? _kWhite : _kInk,
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Yellow active-filter chip with a clear (×) affordance (design 2).
+class _ActiveFilterChip extends StatelessWidget {
+  const _ActiveFilterChip({
+    required this.u,
+    required this.label,
+    required this.onClear,
+  });
+
+  final double u;
+  final String label;
+  final VoidCallback onClear;
+
+  @override
+  Widget build(BuildContext context) {
+    return TapFeedback.pill(
+      onTap: onClear,
+      child: Container(
+        padding: EdgeInsets.symmetric(horizontal: 12 * u, vertical: 7 * u),
+        decoration: BoxDecoration(
+          color: _kYellow,
+          borderRadius: BorderRadius.circular(16 * u),
+          border: Border.all(color: _kInk, width: 1.6 * u),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Text(
+              label,
+              style: TextStyle(
+                fontFamily: 'Inter',
+                fontWeight: FontWeight.w800,
+                fontSize: 13 * u,
+                color: _kInk,
+              ),
+            ),
+            SizedBox(width: 6 * u),
+            Icon(Icons.close, size: 14 * u, color: _kInk),
+          ],
         ),
       ),
     );

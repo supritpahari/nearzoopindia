@@ -537,6 +537,7 @@ class _LocationSelectionScreenState extends State<LocationSelectionScreen>
                                     locality: place,
                                     radiusKm: radius,
                                     fix: _fix,
+                                    useRealMap: widget.useRealMap,
                                   ),
                                 ),
                               );
