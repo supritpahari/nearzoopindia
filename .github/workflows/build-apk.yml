@@ -51,11 +51,28 @@ jobs:
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > android/app/nearzoop-dummy.keystore
-          elif [ ! -f android/app/nearzoop-dummy.keystore ]; then
-            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret and no checked-in keystore; generating a fresh dummy keystore for this run (fingerprints will differ each run)."
+          generate_dummy() {
+            echo "::warning::Generating a fresh dummy keystore for this run (fingerprints will differ each run)."
             keytool -genkeypair -keystore android/app/nearzoop-dummy.keystore -storepass nearzoopdummy -keypass nearzoopdummy -alias nearzoop-dummy -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Dummy, OU=Dummy, O=NearZoop Dummy, L=Dummy, ST=Dummy, C=IN"
+            STORE_PASSWORD=nearzoopdummy
+            KEY_PASSWORD=nearzoopdummy
+            KEY_ALIAS=nearzoop-dummy
+          }
+          # Use the secret keystore only if it actually decodes and opens;
+          # otherwise fall back to a dummy (bad base64 must not fail CI).
+          KEYSTORE_OK=0
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            if printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > android/app/nearzoop-dummy.keystore 2>/dev/null \
+               && [ -s android/app/nearzoop-dummy.keystore ] \
+               && keytool -list -keystore android/app/nearzoop-dummy.keystore -storepass "${STORE_PASSWORD:-nearzoopdummy}" -alias "${KEY_ALIAS:-nearzoop-dummy}" >/dev/null 2>&1; then
+              KEYSTORE_OK=1
+            else
+              echo "::warning::ANDROID_KEYSTORE_BASE64 did not decode into a usable keystore; falling back to a dummy keystore."
+              rm -f android/app/nearzoop-dummy.keystore
+            fi
+          fi
+          if [ "$KEYSTORE_OK" -ne 1 ]; then
+            generate_dummy
           fi
           cat > android/key.properties <<EOF
           storePassword=${STORE_PASSWORD:-nearzoopdummy}
