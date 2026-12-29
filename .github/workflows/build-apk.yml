@@ -1,0 +1,75 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    name: Build signed APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Flutter (stable)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Accept Android licences & install SDK
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;27.1.12297006"
+        env:
+          ANDROID_HOME: ${{ runner.temp }}/android-sdk
+          ANDROID_SDK_ROOT: ${{ runner.temp }}/android-sdk
+
+      - name: Set up signing (dummy release keystore)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > android/app/nearzoop-dummy.keystore
+          elif [ ! -f android/app/nearzoop-dummy.keystore ]; then
+            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret and no checked-in keystore; generating a fresh dummy keystore for this run (fingerprints will differ each run)."
+            keytool -genkeypair -keystore android/app/nearzoop-dummy.keystore -storepass nearzoopdummy -keypass nearzoopdummy -alias nearzoop-dummy -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Dummy, OU=Dummy, O=NearZoop Dummy, L=Dummy, ST=Dummy, C=IN"
+          fi
+          cat > android/key.properties <<EOF
+          storePassword=${STORE_PASSWORD:-nearzoopdummy}
+          keyPassword=${KEY_PASSWORD:-nearzoopdummy}
+          keyAlias=${KEY_ALIAS:-nearzoop-dummy}
+          storeFile=nearzoop-dummy.keystore
+          EOF
+          echo "Keystore ready:"
+          keytool -list -v -keystore android/app/nearzoop-dummy.keystore -storepass "${STORE_PASSWORD:-nearzoopdummy}" -alias "${KEY_ALIAS:-nearzoop-dummy}" | grep -E "SHA1|SHA256" || true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Analyze
+        run: flutter analyze --no-pub
+
+      - name: Build release APK
+        run: flutter build apk --release
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nearzoop-android-${{ github.sha }}
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error

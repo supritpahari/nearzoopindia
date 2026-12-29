@@ -1,0 +1,155 @@
+import 'package:firebase_auth/firebase_auth.dart';
+
+/// Error surfaced to the sign-in UI, already mapped from Firebase codes.
+class PhoneAuthException implements Exception {
+  const PhoneAuthException(this.code, this.message);
+  final String code;
+  final String message;
+  @override
+  String toString() => message;
+}
+
+typedef PhoneCodeSent = void Function(String verificationId, int? resendToken);
+typedef PhoneSignedIn = void Function(String phoneNumber);
+typedef PhoneFailed = void Function(PhoneAuthException error);
+
+/// Phone (OTP) authentication behind an interface so widget tests can
+/// inject a fake instead of a real Firebase app.
+abstract class PhoneAuthService {
+  Future<void> requestCode({
+    required String phoneNumber,
+    required PhoneCodeSent onCodeSent,
+    required PhoneSignedIn onAutoSignedIn,
+    required PhoneFailed onFailed,
+    int? forceResendingToken,
+  });
+
+  /// Verifies the typed smsCode and signs in. When the current user is
+  /// anonymous (guest identity), the phone credential is linked so saved
+  /// offers keep their uid. Returns uid. Throws PhoneAuthException.
+  Future<String> confirmCode(String verificationId, String smsCode);
+
+  String? get currentPhone;
+  bool get isSignedIn;
+  Future<void> signOut();
+}
+
+/// FirebasePhoneAuthService backed by Firebase Authentication.
+class FirebasePhoneAuthService implements PhoneAuthService {
+  FirebasePhoneAuthService([FirebaseAuth? auth])
+      : _auth = auth ?? FirebaseAuth.instance;
+
+  final FirebaseAuth _auth;
+
+  static String friendlyMessage(String code) {
+    switch (code) {
+      case 'invalid-phone-number':
+        return 'That phone number does not look right. Check it and try again.';
+      case 'invalid-verification-code':
+        return 'That code is not right. Check the SMS and try again.';
+      case 'code-expired':
+      case 'session-expired':
+        return 'That code has expired. Resend a new one.';
+      case 'too-many-requests':
+        return 'Too many attempts. Wait a moment, then resend the code.';
+      case 'quota-exceeded':
+        return 'SMS sign-in is busy right now. Please try again shortly.';
+      case 'network-request-failed':
+        return 'No connection. Check your network and try again.';
+      case 'operation-not-allowed':
+        return 'Phone sign-in is not enabled for this app yet.';
+      case 'user-disabled':
+        return 'This account has been disabled.';
+      case 'credential-already-in-use':
+        return 'That number is already linked to another account.';
+      default:
+        return 'Could not sign you in. Please try again.';
+    }
+  }
+
+  PhoneAuthException _map(FirebaseAuthException e) =>
+      PhoneAuthException(e.code, friendlyMessage(e.code));
+
+  @override
+  Future<void> requestCode({
+    required String phoneNumber,
+    required PhoneCodeSent onCodeSent,
+    required PhoneSignedIn onAutoSignedIn,
+    required PhoneFailed onFailed,
+    int? forceResendingToken,
+  }) async {
+    try {
+      await _auth.verifyPhoneNumber(
+        phoneNumber: phoneNumber,
+        forceResendingToken: forceResendingToken,
+        timeout: const Duration(seconds: 60),
+        verificationCompleted: (PhoneAuthCredential credential) async {
+          try {
+            final UserCredential result = await _applyCredential(credential);
+            onAutoSignedIn(result.user?.phoneNumber ?? phoneNumber);
+          } on FirebaseAuthException catch (e) {
+            onFailed(_map(e));
+          } catch (_) {
+            onFailed(const PhoneAuthException(
+                'unknown', 'Could not sign you in. Please try again.'));
+          }
+        },
+        verificationFailed: (FirebaseAuthException e) => onFailed(_map(e)),
+        codeSent: onCodeSent,
+        codeAutoRetrievalTimeout: (String _) {},
+      );
+    } on FirebaseAuthException catch (e) {
+      onFailed(_map(e));
+    }
+  }
+
+  @override
+  Future<String> confirmCode(String verificationId, String smsCode) async {
+    try {
+      final PhoneAuthCredential credential = PhoneAuthProvider.credential(
+        verificationId: verificationId,
+        smsCode: smsCode,
+      );
+      final UserCredential result = await _applyCredential(credential);
+      final String uid = result.user?.uid ?? '';
+      if (uid.isEmpty) {
+        throw const PhoneAuthException(
+            'unknown', 'Could not sign you in. Please try again.');
+      }
+      return uid;
+    } on FirebaseAuthException catch (e) {
+      throw _map(e);
+    }
+  }
+
+  Future<UserCredential> _applyCredential(PhoneAuthCredential credential) async {
+    final User? current = _auth.currentUser;
+    if (current != null && current.isAnonymous) {
+      try {
+        return await current.linkWithCredential(credential);
+      } on FirebaseAuthException catch (e) {
+        if (e.code == 'credential-already-in-use') {
+          return _auth.signInWithCredential(credential);
+        }
+        rethrow;
+      }
+    }
+    return _auth.signInWithCredential(credential);
+  }
+
+  @override
+  String? get currentPhone => _auth.currentUser?.phoneNumber;
+
+  @override
+  bool get isSignedIn {
+    final User? u = _auth.currentUser;
+    return u != null && !u.isAnonymous;
+  }
+
+  @override
+  Future<void> signOut() async {
+    try {
+      await _auth.signOut();
+    } catch (_) {}
+  }
+}

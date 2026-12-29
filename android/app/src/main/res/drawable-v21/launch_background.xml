@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Modify this file to customize your launch splash screen -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/zoop_orange" />
+    <item
+        android:left="23dp"
+        android:top="256dp"
+        android:width="110dp"
+        android:height="114dp">
+        <bitmap
+            android:gravity="fill"
+            android:src="@drawable/nearzoop_logo" />
+    </item>
+</layer-list>

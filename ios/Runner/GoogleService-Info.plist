@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>API_KEY</key>
+	<string>AIzaSyAmz7z5fa3OubJ08EqiCNOxC4rmRkmTxak</string>
+	<key>GCM_SENDER_ID</key>
+	<string>287400314808</string>
+	<key>PLIST_VERSION</key>
+	<string>1</string>
+	<key>BUNDLE_ID</key>
+	<string>com.nearzoop.india</string>
+	<key>PROJECT_ID</key>
+	<string>nearzoop</string>
+	<key>STORAGE_BUCKET</key>
+	<string>nearzoop.firebasestorage.app</string>
+	<key>IS_ADS_ENABLED</key>
+	<false/>
+	<key>IS_ANALYTICS_ENABLED</key>
+	<false/>
+	<key>IS_APPINVITE_ENABLED</key>
+	<true/>
+	<key>IS_GCM_ENABLED</key>
+	<true/>
+	<key>IS_IDFA_ENABLED</key>
+	<false/>
+	<key>GOOGLE_APP_ID</key>
+	<string>1:287400314808:ios:0c8111d602e48ca4ad714d</string>
+	<key>CLIENT_ID</key>
+	<string>287400314808-ics9n0b2h4e78fied3guagq5t0vrrarp.apps.googleusercontent.com</string>
+	<key>ANDROID_CLIENT_ID</key>
+	<string>287400314808-5h27rriros9p969e08d3os21rfc63nqf.apps.googleusercontent.com</string>
+</dict>
+</plist>
