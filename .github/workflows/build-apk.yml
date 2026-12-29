@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-apk:
@@ -102,3 +102,19 @@ jobs:
           name: nearzoop-android-${{ github.sha }}
           path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
+
+      - name: Release APK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="build-${GITHUB_SHA}"
+          NOTES="Automated release APK for commit ${GITHUB_SHA}."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" build/app/outputs/flutter-apk/app-release.apk --clobber
+          else
+            gh release create "$TAG" build/app/outputs/flutter-apk/app-release.apk \
+              --target "$GITHUB_SHA" \
+              --title "Build $TAG" \
+              --notes "$NOTES" \
+              --prerelease
+          fi
