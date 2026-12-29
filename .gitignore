@@ -56,3 +56,4 @@ android/key.properties
 /ref
 HOME_SCREEN_COPY.md
 /test
+.env

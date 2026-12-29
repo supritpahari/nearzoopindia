@@ -292,6 +292,11 @@ class SignInFrame extends StatelessWidget {
       ),
       child: Scaffold(
         backgroundColor: kSignInCream,
+        // The keyboard must overlay, not resize: with adjustResize the
+        // body height shrinks when the keyboard opens and the fixed
+        // frame's scale (derived from that height) collapses — the
+        // whole screen visibly shrinks while typing.
+        resizeToAvoidBottomInset: false,
         body: LayoutBuilder(
           builder: (context, constraints) {
             final EdgeInsets insets = MediaQuery.paddingOf(context);

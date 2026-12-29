@@ -20,6 +20,25 @@ if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(FileInputStream(keystorePropertiesFile))
 }
 
+// --- Google Maps key (from the repo-root .env, gitignored) ---
+// The key is never hardcoded: Gradle reads GOOGLE_MAPS_API_KEY from
+// /.env (written locally by the dev, or by CI from a repo secret) and
+// bakes it into a string resource the manifest references.
+val mapsKey: String = run {
+    val envFile = rootProject.file("../../.env")
+    if (envFile.exists()) {
+        envFile.readLines().firstOrNull { it.startsWith("GOOGLE_MAPS_API_KEY=") }
+            ?.substringAfter("=")
+            ?.trim()
+            ?: ""
+    } else {
+        ""
+    }
+}
+if (mapsKey.isEmpty()) {
+    println("WARNING: GOOGLE_MAPS_API_KEY not found in /.env — maps will not load. Copy .env.example values or set the repo secret.")
+}
+
 android {
     namespace = "com.nearzoop.india"
     compileSdk = flutter.compileSdkVersion
@@ -45,6 +64,9 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        // Google Maps API key from /.env (see above) — referenced by the
+        // manifest as @string/google_maps_api_key.
+        resValue("string", "google_maps_api_key", mapsKey)
     }
 
     signingConfigs {

@@ -6,11 +6,11 @@
         android:label="NearZoop"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
-        <!-- Google Maps API key (Maps SDK for Android), restricted to
-             the com.nearzoop.india package. Replace YOUR_API_KEY. -->
+        <!-- Google Maps API key (Maps SDK for Android) — value comes
+             from /.env via Gradle (resValue google_maps_api_key). -->
         <meta-data
             android:name="com.google.android.geo.API_KEY"
-            android:value="YOUR_API_KEY" />
+            android:value="@string/google_maps_api_key" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

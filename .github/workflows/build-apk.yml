@@ -65,6 +65,17 @@ jobs:
           echo "Keystore ready:"
           keytool -list -v -keystore android/app/nearzoop-dummy.keystore -storepass nearzoopdummy -alias nearzoop-dummy | grep -E "SHA1|SHA256"
 
+      - name: Write .env (Maps API key)
+        env:
+          MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
+        run: |
+          if [ -n "$MAPS_API_KEY" ]; then
+            echo "GOOGLE_MAPS_API_KEY=$MAPS_API_KEY" > .env
+            echo ".env written from MAPS_API_KEY secret."
+          else
+            echo "::warning::MAPS_API_KEY secret is not set; the APK will build without a Maps key (maps will not load)."
+          fi
+
       - name: Install dependencies
         run: flutter pub get
 

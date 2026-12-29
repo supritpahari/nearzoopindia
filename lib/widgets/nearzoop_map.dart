@@ -1,12 +1,14 @@
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 
 import '../src/google_map_style.dart';
+import '../src/maps_web_stub.dart'
+    if (dart.library.js_interop) '../src/maps_web_impl.dart';
 
 /// A Google Map with the NearZoop overlays, mirroring the website's
 /// Google engine (`GoogleCustomerMap.tsx`): the NearZoop styled-maps
@@ -45,6 +47,8 @@ class NearZoopMap extends StatefulWidget {
 class _NearZoopMapState extends State<NearZoopMap> {
   GoogleMapController? _mapController;
   BitmapDescriptor? _dotIcon;
+  // On web the Maps JS API must load before the platform view is built.
+  bool _webReady = !kIsWeb;
 
   static const LatLng _fallbackCenter = LatLng(22.5186, 88.3655);
   static const CircleId _radiusCircleId = CircleId('nz-cust-radius');
@@ -54,6 +58,11 @@ class _NearZoopMapState extends State<NearZoopMap> {
   void initState() {
     super.initState();
     _loadDotIcon();
+    if (kIsWeb) {
+      ensureMapsApiLoaded().then((_) {
+        if (mounted) setState(() => _webReady = true);
+      });
+    }
   }
 
   Future<void> _loadDotIcon() async {
@@ -146,6 +155,9 @@ class _NearZoopMapState extends State<NearZoopMap> {
     // at the real location before the overlays finish loading.
     final LatLng target = widget.fix ?? widget.center ?? _fallbackCenter;
     final LatLng circleCenter = widget.fix ?? _fallbackCenter;
+    if (!_webReady) {
+      return const ColoredBox(color: Color(0xFFECDCBA));
+    }
     return Stack(
       children: <Widget>[
         // Tan backdrop while the map tiles load (the style's land color).

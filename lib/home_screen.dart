@@ -843,8 +843,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
             // ---- Bottom sheet with the offer list ----
             AnimatedPositioned(
-              duration: const Duration(milliseconds: 260),
-              curve: Curves.easeOut,
+              duration: const Duration(milliseconds: 300),
+              curve: Curves.easeOutCubic,
               left: 0,
               right: 0,
               top: _raised ? size.height * 0.14 : mapHeight - 26 * u,
@@ -874,34 +874,11 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                       ),
                     ),
-                    Expanded(
-                      child: AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 240),
-                        switchInCurve: Curves.easeOut,
-                        switchOutCurve: Curves.easeOut,
-                        transitionBuilder:
-                            (Widget child, Animation<double> anim) {
-                              final Animation<double> fade = CurvedAnimation(
-                                parent: anim,
-                                curve: Curves.easeOut,
-                              );
-                              return FadeTransition(
-                                opacity: fade,
-                                child: SlideTransition(
-                                  position: Tween<Offset>(
-                                    begin: const Offset(0, 0.04),
-                                    end: Offset.zero,
-                                  ).animate(fade),
-                                  child: child,
-                                ),
-                              );
-                            },
-                        child: KeyedSubtree(
-                          key: ValueKey<_HomeTab>(_tab),
-                          child: _sheetBody(u),
-                        ),
-                      ),
-                    ),
+                    // Tab switches swap instantly; the incoming list's
+                    // staggered card entrance is the transition (an
+                    // AnimatedSwitcher cross-fade here ghosted against
+                    // the stagger and looked rough).
+                    Expanded(child: _sheetBody(u)),
                   ],
                 ),
               ),
@@ -1095,7 +1072,12 @@ class _HomeScreenState extends State<HomeScreen> {
                   itemBuilder: (BuildContext context, int i) {
                     final HomeOffer o = visible[i];
                     return StaggerIn(
-                      delay: Duration(milliseconds: (i * 60).clamp(0, 300)),
+                      // Only the first screenful staggers; further-down
+                      // items appear instantly so fast scrolling never
+                      // feels laggy.
+                      delay: Duration(
+                        milliseconds: i < 8 ? i * 55 : 0,
+                      ),
                       child: HomeOfferCard(
                         u: u,
                         offer: o,
