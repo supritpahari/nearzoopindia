@@ -26,6 +26,8 @@
 	<string>????</string>
 	<key>CFBundleVersion</key>
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>NearZoop lets you pick a profile picture from your photo library.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>NearZoop uses your location to find offers near you, including while the app is in the background. You can change this in Settings anytime.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>

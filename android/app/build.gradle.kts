@@ -25,7 +25,7 @@ if (keystorePropertiesFile.exists()) {
 // /.env (written locally by the dev, or by CI from a repo secret) and
 // bakes it into a string resource the manifest references.
 val mapsKey: String = run {
-    val envFile = rootProject.file("../../.env")
+    val envFile = rootProject.file("../.env")
     if (envFile.exists()) {
         envFile.readLines().firstOrNull { it.startsWith("GOOGLE_MAPS_API_KEY=") }
             ?.substringAfter("=")
@@ -36,7 +36,7 @@ val mapsKey: String = run {
     }
 }
 if (mapsKey.isEmpty()) {
-    println("WARNING: GOOGLE_MAPS_API_KEY not found in /.env — maps will not load. Copy .env.example values or set the repo secret.")
+    println("WARNING: GOOGLE_MAPS_API_KEY not found in repo-root .env — maps will not load. Copy .env.example values or set the repo secret.")
 }
 
 android {

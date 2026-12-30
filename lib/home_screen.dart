@@ -11,6 +11,7 @@ import 'home_screen_copy.dart';
 import 'location_selection_screen.dart';
 import 'location_service.dart';
 import 'data_service.dart';
+import 'edit_profile_screen.dart';
 import 'phone_auth_service.dart';
 import 'search_screen.dart';
 import 'sign_in_screen.dart';
@@ -327,7 +328,9 @@ class _HomeScreenState extends State<HomeScreen> {
   StreamSubscription<List<HomeOffer>>? _feedSub;
   StreamSubscription<Set<String>>? _savedSub;
   StreamSubscription<String?>? _phoneSub;
+  StreamSubscription<CustomerProfile?>? _profileSub;
   String? _signedInPhone;
+  CustomerProfile? _profile;
   bool _feedLive = false;
   bool _feedError = false;
 
@@ -414,6 +417,10 @@ class _HomeScreenState extends State<HomeScreen> {
         _resubscribeSaved();
       }
     });
+    _profileSub = data.watchProfile().listen((CustomerProfile? profile) {
+      if (!mounted) return;
+      setState(() => _profile = profile);
+    });
     _savedSub = data.watchSaved().listen((Set<String> ids) {
       if (!mounted) return;
       setState(() {
@@ -470,6 +477,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _feedSub?.cancel();
     _savedSub?.cancel();
     _phoneSub?.cancel();
+    _profileSub?.cancel();
     _data?.dispose();
     super.dispose();
   }
@@ -2510,15 +2518,16 @@ class _HomeScreenState extends State<HomeScreen> {
                   borderRadius: BorderRadius.circular(16 * u),
                   border: Border.all(color: _kInk, width: 2 * u),
                 ),
-                child: Text(
-                  'N',
-                  style: TextStyle(
-                    fontFamily: 'Inter',
-                    fontWeight: FontWeight.w900,
-                    fontSize: 28 * u,
-                    color: _kWhite,
-                  ),
-                ),
+                child: (_profile?.photoUrl ?? '').isNotEmpty
+                    ? Image.network(
+                        _profile!.photoUrl!,
+                        width: 56 * u,
+                        height: 56 * u,
+                        fit: BoxFit.cover,
+                        errorBuilder: (context, error, stackTrace) =>
+                            _avatarInitial(u),
+                      )
+                    : _avatarInitial(u),
               ),
               SizedBox(width: 14 * u),
               Expanded(
@@ -2526,7 +2535,9 @@ class _HomeScreenState extends State<HomeScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     Text(
-                      masked,
+                      (_profile?.name ?? '').isNotEmpty
+                          ? _profile!.name!
+                          : masked,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -2539,7 +2550,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                     SizedBox(height: 2 * u),
                     Text(
-                      'Signed in',
+                      (_profile?.name ?? '').isNotEmpty ? masked : 'Signed in',
                       style: TextStyle(
                         fontFamily: 'Inter',
                         fontWeight: FontWeight.w600,
@@ -2551,7 +2562,26 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
               TapFeedback.pill(
-                onTap: () => _comingSoon('Profile editing'),
+                onTap: () async {
+                  final bool? saved = await Navigator.of(context).push<bool>(
+                    MaterialPageRoute<bool>(
+                      builder: (_) => EditProfileScreen(
+                        phoneNumber: _signedInPhone!,
+                        initialName: _profile?.name ?? '',
+                        initialEmail: _profile?.email ?? '',
+                        initialPhotoUrl: _profile?.photoUrl ?? '',
+                        dataService: _data,
+                      ),
+                    ),
+                  );
+                  if (!mounted || saved != true) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Profile saved.'),
+                      backgroundColor: _kInk,
+                    ),
+                  );
+                },
                 child: Container(
                   width: 44 * u,
                   height: 44 * u,
@@ -2673,7 +2703,10 @@ class _HomeScreenState extends State<HomeScreen> {
           onTap: () async {
             await _data?.signOut();
             if (!mounted) return;
-            setState(() => _signedInPhone = null);
+            setState(() {
+              _signedInPhone = null;
+              _profile = null;
+            });
             ScaffoldMessenger.of(context).showSnackBar(
               const SnackBar(
                 content: Text('Signed out. Browsing as guest.'),
@@ -2707,6 +2740,19 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _avatarInitial(double u) {
+    final String name = (_profile?.name ?? '').trim();
+    return Text(
+      name.isNotEmpty ? name[0].toUpperCase() : 'N',
+      style: TextStyle(
+        fontFamily: 'Inter',
+        fontWeight: FontWeight.w900,
+        fontSize: 28 * u,
+        color: _kWhite,
+      ),
     );
   }
 

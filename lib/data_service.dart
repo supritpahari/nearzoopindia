@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_storage/firebase_storage.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'home_screen.dart';
@@ -179,15 +181,49 @@ HomeOffer? feedDocToOffer(
   );
 }
 
+/// The signed-in customer's editable profile, from `users/{uid}.profile`
+/// (the web app's contract — see customer.ts). All fields may be null
+/// when the user hasn't set them yet.
+class CustomerProfile {
+  const CustomerProfile({this.name, this.email, this.photoUrl});
+
+  final String? name;
+  final String? email;
+  final String? photoUrl;
+
+  /// Parses a `users/{uid}` document (or null when it doesn't exist).
+  factory CustomerProfile.fromUserDoc(Map<String, dynamic>? data) {
+    final dynamic raw = data?['profile'];
+    final Map<String, dynamic> profile = raw is Map<String, dynamic>
+        ? raw
+        : <String, dynamic>{};
+    String? text(String key) {
+      final dynamic v = profile[key];
+      return v is String && v.trim().isNotEmpty ? v.trim() : null;
+    }
+
+    return CustomerProfile(
+      name: text('name'),
+      email: text('email'),
+      photoUrl: text('photoUrl'),
+    );
+  }
+}
+
 /// Owns the live feed + saved-offers subscriptions and the anonymous
 /// customer identity. Construct once (HomeScreen does); call [dispose].
 class NearZoopDataService {
-  NearZoopDataService({FirebaseFirestore? firestore, FirebaseAuth? auth})
-    : _firestore = firestore ?? FirebaseFirestore.instance,
-      _auth = auth ?? FirebaseAuth.instance;
+  NearZoopDataService({
+    FirebaseFirestore? firestore,
+    FirebaseAuth? auth,
+    FirebaseStorage? storage,
+  }) : _firestore = firestore ?? FirebaseFirestore.instance,
+       _auth = auth ?? FirebaseAuth.instance,
+       _storage = storage ?? FirebaseStorage.instance;
 
   final FirebaseFirestore _firestore;
   final FirebaseAuth _auth;
+  final FirebaseStorage _storage;
 
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _feedSub;
   String? _uid;
@@ -219,6 +255,68 @@ class NearZoopDataService {
     } catch (_) {
       return null;
     }
+  }
+
+  /// Live profile for the signed-in user (`users/{uid}.profile`), or
+  /// null while signed out/anonymous. Emits again when auth identity
+  /// changes (anonymous -> phone link keeps the same uid).
+  Stream<CustomerProfile?> watchProfile() async* {
+    try {
+      await for (final User? u in _auth.authStateChanges()) {
+        if (u == null || u.isAnonymous) {
+          _uid = u?.uid;
+          yield null;
+          continue;
+        }
+        _uid = u.uid;
+        yield* _firestore
+            .collection('users')
+            .doc(u.uid)
+            .snapshots()
+            .map(
+              (DocumentSnapshot<Map<String, dynamic>> snap) =>
+                  snap.exists ? CustomerProfile.fromUserDoc(snap.data()) : null,
+            );
+      }
+    } catch (_) {
+      yield null;
+    }
+  }
+
+  /// Merges editable fields into `users/{uid}.profile` (creating the
+  /// doc if missing). Only non-null arguments are written, so unset
+  /// fields are never clobbered; pass '' to clear email/photoUrl.
+  Future<void> saveProfile({
+    String? name,
+    String? email,
+    String? photoUrl,
+  }) async {
+    final String? uid = _auth.currentUser?.uid ?? _uid;
+    if (uid == null) throw StateError('No signed-in user to save profile for.');
+    final Map<String, dynamic> profile = <String, dynamic>{
+      'stampMs': DateTime.now().millisecondsSinceEpoch,
+    };
+    if (name != null) profile['name'] = name;
+    if (email != null) profile['email'] = email;
+    if (photoUrl != null) profile['photoUrl'] = photoUrl;
+    await _firestore.collection('users').doc(uid).set(<String, dynamic>{
+      'profile': profile,
+    }, SetOptions(merge: true));
+  }
+
+  /// Uploads a profile picture to `users/{uid}/profile/avatar.jpg`
+  /// (owner-only per storage.rules) and returns its download URL.
+  Future<String> uploadProfilePicture(
+    Uint8List bytes, {
+    required String contentType,
+  }) async {
+    final String? uid = _auth.currentUser?.uid ?? _uid;
+    if (uid == null) {
+      throw StateError('No signed-in user to upload a picture for.');
+    }
+    final Reference ref = _storage.ref('users/$uid/profile/avatar.jpg');
+    await ref.putData(bytes, SettableMetadata(contentType: contentType));
+    return ref.getDownloadURL();
   }
 
   /// Signs in anonymously if needed (idempotent; the uid persists per
