@@ -25,7 +25,8 @@ double haversineKm(double lat1, double lng1, double lat2, double lng2) {
   const double r = 6371.0;
   final double dLat = _rad(lat2 - lat1);
   final double dLng = _rad(lng2 - lng1);
-  final double a = math.sin(dLat / 2) * math.sin(dLat / 2) +
+  final double a =
+      math.sin(dLat / 2) * math.sin(dLat / 2) +
       math.cos(_rad(lat1)) *
           math.cos(_rad(lat2)) *
           math.sin(dLng / 2) *
@@ -36,8 +37,18 @@ double haversineKm(double lat1, double lng1, double lat2, double lng2) {
 double _rad(double deg) => deg * math.pi / 180.0;
 
 const List<String> _kMonths = <String>[
-  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
 ];
 
 /// "Ends 25 Oct" / "Ends today · 9:00 PM" — the card tag voice (web fmtDay).
@@ -60,17 +71,19 @@ String endsLabelFor(String? iso, DateTime now) {
 /// Tile palette by the mirror's `tileColor` key (web biz-otile classes).
 const Map<String, ({int bg, int fg})> _kTilePalette =
     <String, ({int bg, int fg})>{
-  'yellow': (bg: 0xFFFFC631, fg: 0xFF1B1A17),
-  'red': (bg: 0xFFFF4B2B, fg: 0xFFFFFFFF),
-  'pink': (bg: 0xFFFF7EB5, fg: 0xFF1B1A17),
-  'green': (bg: 0xFF8FD694, fg: 0xFF1B1A17),
-};
+      'yellow': (bg: 0xFFFFC631, fg: 0xFF1B1A17),
+      'red': (bg: 0xFFFF4B2B, fg: 0xFFFFFFFF),
+      'pink': (bg: 0xFFFF7EB5, fg: 0xFF1B1A17),
+      'green': (bg: 0xFF8FD694, fg: 0xFF1B1A17),
+    };
 
 /// Largest percentage in a discount label ("50% OFF" → 50) — the
 /// Biggest-discount sort key. Non-percentage deals score 0.
 double discountPctOf(String label) {
   double best = 0;
-  for (final RegExpMatch m in RegExp(r'(\d+(?:\.\d+)?)\s*%').allMatches(label)) {
+  for (final RegExpMatch m in RegExp(
+    r'(\d+(?:\.\d+)?)\s*%',
+  ).allMatches(label)) {
     final double? v = double.tryParse(m.group(1) ?? '');
     if (v != null && v > best) best = v;
   }
@@ -92,7 +105,9 @@ HomeOffer? feedDocToOffer(
   if (status != 'live') return null;
   if (data['shopPaused'] == true) return null;
   final String? feeExp = data['feeExpiresAt'] as String?;
-  if (feeExp != null && feeExp.isNotEmpty && feeExp.compareTo(now.toIso8601String()) <= 0) {
+  if (feeExp != null &&
+      feeExp.isNotEmpty &&
+      feeExp.compareTo(now.toIso8601String()) <= 0) {
     return null;
   }
   final String? startsAt = data['startsAt'] as String?;
@@ -101,19 +116,22 @@ HomeOffer? feedDocToOffer(
     if (s != null && s.isAfter(now)) return null;
   }
   final String? endsAt = data['endsAt'] as String?;
+  // Expired offers are kept (flagged) instead of dropped: the Saved
+  // tab still lists them under "No longer available", while every
+  // other surface filters them out.
+  bool expired = false;
   if (endsAt != null && endsAt.isNotEmpty) {
     final DateTime? e = DateTime.tryParse(endsAt);
-    if (e != null && e.isBefore(now)) return null;
+    if (e != null && e.isBefore(now)) expired = true;
   }
 
   final String offerId = (data['offerId'] as String?) ?? docId;
   final String shopName = (data['shopName'] as String?) ?? 'Shop';
   final String category = (data['shopCategory'] as String?) ?? 'Nearby';
   final String label = ((data['discountLabel'] as String?) ?? '').trim();
-  final String title =
-      ((data['title'] as String?) ?? '').trim().isEmpty
-          ? 'Untitled offer'
-          : (data['title'] as String).trim();
+  final String title = ((data['title'] as String?) ?? '').trim().isEmpty
+      ? 'Untitled offer'
+      : (data['title'] as String).trim();
 
   final String tileBig;
   final String tileSub;
@@ -128,7 +146,7 @@ HomeOffer? feedDocToOffer(
 
   final ({int bg, int fg}) palette =
       _kTilePalette[(data['tileColor'] as String?) ?? 'yellow'] ??
-          _kTilePalette['yellow']!;
+      _kTilePalette['yellow']!;
 
   final num? latN = data['lat'] as num?;
   final num? lngN = data['lng'] as num?;
@@ -157,17 +175,16 @@ HomeOffer? feedDocToOffer(
     pinLabel: tileBig,
     offsetKm: offsetKm,
     discount: discountPctOf(label),
+    expired: expired,
   );
 }
 
 /// Owns the live feed + saved-offers subscriptions and the anonymous
 /// customer identity. Construct once (HomeScreen does); call [dispose].
 class NearZoopDataService {
-  NearZoopDataService({
-    FirebaseFirestore? firestore,
-    FirebaseAuth? auth,
-  })  : _firestore = firestore ?? FirebaseFirestore.instance,
-        _auth = auth ?? FirebaseAuth.instance;
+  NearZoopDataService({FirebaseFirestore? firestore, FirebaseAuth? auth})
+    : _firestore = firestore ?? FirebaseFirestore.instance,
+      _auth = auth ?? FirebaseAuth.instance;
 
   final FirebaseFirestore _firestore;
   final FirebaseAuth _auth;
@@ -233,27 +250,30 @@ class NearZoopDataService {
     late StreamController<List<HomeOffer>> controller;
     controller = StreamController<List<HomeOffer>>(
       onListen: () {
-        _feedSub = _firestore.collection('feed').snapshots().listen(
-          (QuerySnapshot<Map<String, dynamic>> snap) {
-            final DateTime now = DateTime.now();
-            final List<HomeOffer> offers = <HomeOffer>[];
-            for (final QueryDocumentSnapshot<Map<String, dynamic>> doc
-                in snap.docs) {
-              final HomeOffer? o = feedDocToOffer(
-                doc.id,
-                doc.data(),
-                fixLat: fixLat,
-                fixLng: fixLng,
-                now: now,
-              );
-              if (o != null) offers.add(o);
-            }
-            if (!controller.isClosed) controller.add(offers);
-          },
-          onError: (Object e) {
-            if (!controller.isClosed) controller.addError(e);
-          },
-        );
+        _feedSub = _firestore
+            .collection('feed')
+            .snapshots()
+            .listen(
+              (QuerySnapshot<Map<String, dynamic>> snap) {
+                final DateTime now = DateTime.now();
+                final List<HomeOffer> offers = <HomeOffer>[];
+                for (final QueryDocumentSnapshot<Map<String, dynamic>> doc
+                    in snap.docs) {
+                  final HomeOffer? o = feedDocToOffer(
+                    doc.id,
+                    doc.data(),
+                    fixLat: fixLat,
+                    fixLng: fixLng,
+                    now: now,
+                  );
+                  if (o != null) offers.add(o);
+                }
+                if (!controller.isClosed) controller.add(offers);
+              },
+              onError: (Object e) {
+                if (!controller.isClosed) controller.addError(e);
+              },
+            );
       },
       onCancel: () async {
         await _feedSub?.cancel();
@@ -284,15 +304,15 @@ class NearZoopDataService {
             .collection('savedOffers')
             .snapshots()
             .listen(
-          (QuerySnapshot<Map<String, dynamic>> snap) {
-            if (!controller.isClosed) {
-              controller.add(snap.docs.map((d) => d.id).toSet());
-            }
-          },
-          onError: (Object _) {
-            if (!controller.isClosed) controller.add(<String>{});
-          },
-        );
+              (QuerySnapshot<Map<String, dynamic>> snap) {
+                if (!controller.isClosed) {
+                  controller.add(snap.docs.map((d) => d.id).toSet());
+                }
+              },
+              onError: (Object _) {
+                if (!controller.isClosed) controller.add(<String>{});
+              },
+            );
       },
       onCancel: () async {
         await sub?.cancel();
@@ -315,13 +335,10 @@ class NearZoopDataService {
         .doc(offerId);
     try {
       if (save) {
-        await ref.set(
-          <String, dynamic>{
-            'offerId': offerId,
-            'savedAt': FieldValue.serverTimestamp(),
-          },
-          SetOptions(merge: true),
-        );
+        await ref.set(<String, dynamic>{
+          'offerId': offerId,
+          'savedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
       } else {
         await ref.delete();
       }

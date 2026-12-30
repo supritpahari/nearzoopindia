@@ -6,6 +6,7 @@ import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'change_location_screen.dart';
 import 'home_screen_copy.dart';
 import 'location_selection_screen.dart';
 import 'location_service.dart';
@@ -40,6 +41,7 @@ class HomeOffer {
     this.offsetKm = const Offset(0, 0),
     this.saved = false,
     this.discount = 0,
+    this.expired = false,
   });
 
   final String id;
@@ -59,7 +61,12 @@ class HomeOffer {
   final bool saved;
   final double discount;
 
-  HomeOffer copyWith({bool? saved}) => HomeOffer(
+  /// True once the offer's end time has passed. Expired offers are
+  /// hidden from Nearby/Explore/map pills but stay visible in Saved
+  /// under "No longer available" until the user removes them.
+  final bool expired;
+
+  HomeOffer copyWith({bool? saved, bool? expired}) => HomeOffer(
     id: id,
     title: title,
     shopName: shopName,
@@ -74,6 +81,7 @@ class HomeOffer {
     offsetKm: offsetKm,
     saved: saved ?? this.saved,
     discount: discount,
+    expired: expired ?? this.expired,
   );
 }
 
@@ -84,6 +92,7 @@ const Color _kMuted = Color(0xFF6A6152);
 const Color _kOrange = Color(0xFFFF4B2B);
 const Color _kYellow = Color(0xFFFFC631);
 const Color _kTagBeige = Color(0xFFFFEFD2);
+const Color _kSkeleton = Color(0xFFEEE3CB);
 const Color _kTagAmberBg = Color(0xFFFFE3B3);
 const Color _kAmberText = Color(0xFFB96A00);
 
@@ -218,6 +227,12 @@ enum _HomeTab { nearby, explore, saved, you }
 
 enum _SortMode { nearest, ending, discount }
 
+/// Bottom-sheet snap states (drag the handle to move between them):
+/// peek = full-screen map + selected-offer card (design 3),
+/// half = default half-map + offer list (design 1),
+/// full = list dominates, map behind it (design 2).
+enum _SheetExtent { peek, half, full }
+
 /// Customer home — "4 _ Home _map-first_".
 ///
 /// The painted map is the canvas (fix + dashed radius + offer pills), the
@@ -286,15 +301,18 @@ class _HomeScreenState extends State<HomeScreen> {
     'Fashion',
     'Groceries',
     'Electronics',
+    'Beauty',
+    'Services',
   ];
 
   _HomeTab _tab = _HomeTab.nearby;
+  late double _radiusKm;
   String _category = 'All';
 
-  /// Bottom-sheet snap state: false = peek (map-first, selected offer),
-  /// true = raised (full list). Drag the handle to switch (see
-  /// [_sheetTop] / [_onHandlePanEnd]).
-  bool _raised = false;
+  /// Bottom-sheet snap state. The home screen opens at [half]
+  /// (design 1); dragging the handle down → [peek] (design 3),
+  /// up → [full] (design 2). See [_onHandlePanEnd].
+  _SheetExtent _extent = _SheetExtent.half;
   bool _dragging = false;
   double _dragDy = 0;
   bool _fixing = false;
@@ -313,27 +331,45 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _feedLive = false;
   bool _feedError = false;
 
+  /// True until the first feed snapshot (or a loader/live failure):
+  /// the sheet shows the skeleton loading design meanwhile.
+  bool _loading = false;
+
   @override
   void initState() {
     super.initState();
     _fix = widget.fix ?? _fallbackFix;
     _locality = widget.locality;
+    _radiusKm = widget.radiusKm;
     for (final HomeOffer o in kSampleOffers) {
       if (o.saved) _savedIds.add(o.id);
     }
     if (widget.offers != null) {
       _offers = widget.offers!;
-    } else if (widget.offerLoader != null) {
-      widget.offerLoader!()
-          .then((List<HomeOffer> loaded) {
-            if (!mounted || loaded.isEmpty) return;
-            setState(() => _offers = loaded);
-          })
-          .catchError((Object _) {
-            // Keep the sample set — the sheet must never flash a false empty.
-          });
     } else {
-      _startLiveData();
+      // No injected offers: show the skeleton until real data lands
+      // (or fails), instead of flashing sample offers.
+      _offers = <HomeOffer>[];
+      _loading = true;
+      if (widget.offerLoader != null) {
+        widget.offerLoader!()
+            .then((List<HomeOffer> loaded) {
+              if (!mounted) return;
+              setState(() {
+                _loading = false;
+                if (loaded.isNotEmpty) _offers = loaded;
+              });
+            })
+            .catchError((Object _) {
+              if (!mounted) return;
+              setState(() {
+                _loading = false;
+                _feedError = true;
+              });
+            });
+      } else {
+        _startLiveData();
+      }
     }
   }
 
@@ -345,12 +381,28 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       data = widget.dataService ?? NearZoopDataService();
     } catch (_) {
-      // Firebase not available (widget tests, desktop dev) — keep the
-      // sample set and skip the live subscriptions.
+      // Firebase not available (widget tests, desktop dev) — fall back
+      // to the sample set and skip the live subscriptions.
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _offers = kSampleOffers;
+        });
+      }
       return;
     }
     _data = data;
-    await data.ensureSignedIn();
+    try {
+      await data.ensureSignedIn();
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _offers = kSampleOffers;
+        });
+      }
+      return;
+    }
     if (!mounted) return;
     // Initial identity, then live updates (phone sign-in links the
     // anonymous uid, so saved offers carry over).
@@ -398,13 +450,17 @@ class _HomeScreenState extends State<HomeScreen> {
             if (!mounted) return;
             setState(() {
               _offers = offers;
+              _loading = false;
               _feedLive = true;
               _feedError = false;
             });
           },
           onError: (Object _) {
             if (!mounted) return;
-            setState(() => _feedError = true);
+            setState(() {
+              _loading = false;
+              _feedError = true;
+            });
           },
         );
   }
@@ -419,7 +475,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   String get _radiusLabel {
-    final double km = widget.radiusKm;
+    final double km = _radiusKm;
     final String v = km % 1 == 0
         ? km.toStringAsFixed(0)
         : km.toStringAsFixed(1);
@@ -434,7 +490,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final List<String> cats = List<String>.from(_categories);
     final Map<String, int> counts = <String, int>{};
     for (final HomeOffer o in _offers) {
-      counts[o.category] = (counts[o.category] ?? 0) + 1;
+      if (!o.expired) counts[o.category] = (counts[o.category] ?? 0) + 1;
     }
     final List<MapEntry<String, int>> extra =
         counts.entries
@@ -449,9 +505,12 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   List<HomeOffer> get _visibleOffers {
-    Iterable<HomeOffer> list = _offers.where(_matches);
+    // Expired offers only surface in the Saved tab's ended section.
+    Iterable<HomeOffer> list = _offers
+        .where((HomeOffer o) => _tab == _HomeTab.saved ? true : !o.expired)
+        .where(_matches);
     if (_tab == _HomeTab.nearby) {
-      list = list.where((HomeOffer o) => o.distanceKm <= widget.radiusKm);
+      list = list.where((HomeOffer o) => o.distanceKm <= _radiusKm);
     } else if (_tab == _HomeTab.saved) {
       list = list.where((HomeOffer o) => _savedIds.contains(o.id));
     }
@@ -510,8 +569,8 @@ class _HomeScreenState extends State<HomeScreen> {
       MaterialPageRoute<String>(
         builder: (_) => SearchScreen(
           locality: _locality,
-          radiusKm: widget.radiusKm,
-          offers: _offers,
+          radiusKm: _radiusKm,
+          offers: _offers.where((HomeOffer o) => !o.expired).toList(),
           savedIds: _savedIds,
           onToggleSave: _toggleSaved,
         ),
@@ -521,23 +580,34 @@ class _HomeScreenState extends State<HomeScreen> {
     setState(() {
       _selectedOfferId = pickedId;
       _tab = _HomeTab.nearby;
-      _raised = true;
+      _extent = _SheetExtent.full;
     });
   }
 
-  void _editLocation() {
+  Future<void> _editLocation() async {
     if (widget.onEditLocation != null) {
       widget.onEditLocation!();
       return;
     }
-    Navigator.of(context).pushReplacement(
-      MaterialPageRoute<void>(
-        builder: (_) => LocationSelectionScreen(
-          initialFix: _fix,
-          initialRadiusKm: widget.radiusKm,
-        ),
-      ),
-    );
+    final ChangeLocationResult? changed = await Navigator.of(context)
+        .push<ChangeLocationResult>(
+          MaterialPageRoute<ChangeLocationResult>(
+            builder: (_) => ChangeLocationScreen(
+              initialFix: _fix,
+              initialLocality: _locality,
+              initialRadiusKm: _radiusKm,
+              useRealMap: widget.useRealMap,
+            ),
+          ),
+        );
+    if (changed == null || !mounted) return;
+    setState(() {
+      _fix = changed.fix;
+      _locality = changed.place;
+      _radiusKm = changed.radiusKm;
+      _selectedOfferId = null;
+    });
+    _subscribeFeed();
   }
 
   Future<void> _refix() async {
@@ -562,9 +632,9 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  /// Handle drag: follow the finger live, then snap on release —
-  /// fling velocity wins, otherwise the nearest snap point. Dragging
-  /// down → peek (map-first), up → raised (full list).
+  /// Handle drag: follow the finger live, then snap to the nearest of
+  /// the three extents on release — a fling moves exactly one step in
+  /// the fling direction (down: full→half→peek, up: peek→half→full).
   void _onHandlePanStart(DragStartDetails _) {
     setState(() => _dragging = true);
   }
@@ -573,21 +643,51 @@ class _HomeScreenState extends State<HomeScreen> {
     setState(() => _dragDy += details.delta.dy);
   }
 
+  static _SheetExtent _stepDown(_SheetExtent e) => switch (e) {
+    _SheetExtent.full => _SheetExtent.half,
+    _SheetExtent.half => _SheetExtent.peek,
+    _SheetExtent.peek => _SheetExtent.peek,
+  };
+
+  static _SheetExtent _stepUp(_SheetExtent e) => switch (e) {
+    _SheetExtent.peek => _SheetExtent.half,
+    _SheetExtent.half => _SheetExtent.full,
+    _SheetExtent.full => _SheetExtent.full,
+  };
+
   void _onHandlePanEnd(
     DragEndDetails details,
     double peekTop,
-    double raisedTop,
+    double halfTop,
+    double fullTop,
   ) {
     final double velocity = details.velocity.pixelsPerSecond.dy;
-    final double currentTop = (_raised ? raisedTop : peekTop) + _dragDy;
-    final double midpoint = (peekTop + raisedTop) / 2;
+    final double startTop = switch (_extent) {
+      _SheetExtent.peek => peekTop,
+      _SheetExtent.half => halfTop,
+      _SheetExtent.full => fullTop,
+    };
+    final double currentTop = startTop + _dragDy;
     setState(() {
       if (velocity > 250) {
-        _raised = false;
+        _extent = _stepDown(_extent);
       } else if (velocity < -250) {
-        _raised = true;
+        _extent = _stepUp(_extent);
       } else {
-        _raised = currentTop < midpoint;
+        // Nearest snap point wins.
+        final Map<_SheetExtent, double> snaps = <_SheetExtent, double>{
+          _SheetExtent.peek: peekTop,
+          _SheetExtent.half: halfTop,
+          _SheetExtent.full: fullTop,
+        };
+        _extent = snaps.entries
+            .reduce(
+              (a, b) =>
+                  (a.value - currentTop).abs() <= (b.value - currentTop).abs()
+                  ? a
+                  : b,
+            )
+            .key;
       }
       _dragging = false;
       _dragDy = 0;
@@ -597,10 +697,10 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _openDirections(HomeOffer offer) async {
     // Destination = the fix + the offer's east/north offset.
     final double lat = _fix.latitude + offer.offsetKm.dy / 111.32;
-    final double lng = _fix.longitude +
+    final double lng =
+        _fix.longitude +
         offer.offsetKm.dx /
-            (111.32 *
-                math.max(math.cos(_fix.latitude * math.pi / 180), 0.01));
+            (111.32 * math.max(math.cos(_fix.latitude * math.pi / 180), 0.01));
     final Uri url = Uri.parse(
       'https://www.google.com/maps/dir/?api=1&destination=$lat,$lng',
     );
@@ -660,6 +760,17 @@ class _HomeScreenState extends State<HomeScreen> {
     final double u = size.width / 396;
     final double mapHeight = size.height * 0.47;
     final double tabBarHeight = 64 * u + bottomInset;
+    // Bottom-sheet snap tops: half = default (map + list, design 1),
+    // full = list dominates (design 2), peek = card over full map
+    // (design 3). The map area animates between the same extents.
+    final double halfTop = mapHeight - 26 * u;
+    final double fullTop = size.height * 0.14;
+    final double peekTop = size.height - 235 * u;
+    final double currentMapHeight = switch (_extent) {
+      _SheetExtent.peek => size.height,
+      _SheetExtent.half => mapHeight,
+      _SheetExtent.full => fullTop + 26 * u,
+    };
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: const SystemUiOverlayStyle(
@@ -676,18 +787,20 @@ class _HomeScreenState extends State<HomeScreen> {
         backgroundColor: _kCream,
         body: Stack(
           children: <Widget>[
-            // ---- Map canvas ----
-            Positioned(
+            // ---- Map canvas (height follows the sheet extent) ----
+            AnimatedPositioned(
+              duration: const Duration(milliseconds: 300),
+              curve: Curves.easeOutCubic,
               left: 0,
               right: 0,
               top: 0,
-              height: mapHeight,
+              height: currentMapHeight,
               child: Stack(
                 clipBehavior: Clip.hardEdge,
                 children: <Widget>[
                   Positioned.fill(
                     child: widget.useRealMap
-                        ? NearZoopMap(fix: _fix, radiusKm: widget.radiusKm)
+                        ? NearZoopMap(fix: _fix, radiusKm: _radiusKm)
                         : Stack(
                             children: <Widget>[
                               Positioned.fill(
@@ -706,12 +819,12 @@ class _HomeScreenState extends State<HomeScreen> {
                                   painter: _HomeDashedCirclePainter(
                                     center: Offset(
                                       MediaQuery.sizeOf(context).width * 0.513,
-                                      mapHeight * 0.87,
+                                      currentMapHeight * 0.87,
                                     ),
                                     rx:
                                         MediaQuery.sizeOf(context).width *
                                         0.425,
-                                    ry: mapHeight * 0.32,
+                                    ry: currentMapHeight * 0.32,
                                   ),
                                 ),
                               ),
@@ -719,7 +832,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                 left:
                                     MediaQuery.sizeOf(context).width * 0.513 -
                                     11 * u,
-                                top: mapHeight * 0.87 - 11 * u,
+                                top: currentMapHeight * 0.87 - 11 * u,
                                 child: Container(
                                   width: 22 * u,
                                   height: 22 * u,
@@ -737,44 +850,116 @@ class _HomeScreenState extends State<HomeScreen> {
                           ),
                   ),
                   // Offer price pills scattered inside the radius.
-                  for (final HomeOffer o in _offers)
+                  for (final HomeOffer o in _offers.where(
+                    (HomeOffer o) => !o.expired,
+                  ))
                     _MapPill(
                       label: o.pinLabel,
-                      position: _pillPosition(o, u, mapHeight),
+                      position: _pillPosition(o, u, currentMapHeight),
                       selected: o.id == _selectedOfferId,
                       onTap: () => setState(() => _selectedOfferId = o.id),
                     ),
-                  // Map-side round buttons (re-fix / raise the sheet).
-                  Positioned(
-                    right: 14 * u,
-                    top: mapHeight * 0.52,
-                    child: _RoundMapButton(
-                      u: u,
-                      icon: Icons.my_location,
-                      onTap: _refix,
+                  // Re-fix button (hidden in full: the sheet's own
+                  // search/map rounds replace the map chrome there).
+                  if (_extent != _SheetExtent.full)
+                    Positioned(
+                      right: 14 * u,
+                      top: _extent == _SheetExtent.peek
+                          ? peekTop - 124 * u
+                          : currentMapHeight * 0.62,
+                      child: _RoundMapButton(
+                        u: u,
+                        icon: Icons.my_location,
+                        onTap: _refix,
+                      ),
                     ),
-                  ),
-                  Positioned(
-                    right: 14 * u,
-                    top: mapHeight * 0.52 + 54 * u,
-                    child: _RoundMapButton(
-                      u: u,
-                      icon: Icons.map_outlined,
-                      onTap: () => setState(() => _raised = !_raised),
+                  if (_extent == _SheetExtent.peek)
+                    Positioned(
+                      right: 14 * u,
+                      top: peekTop - 64 * u,
+                      child: TapFeedback.sticker(
+                        onTap: () =>
+                            setState(() => _extent = _SheetExtent.half),
+                        child: Container(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 14 * u,
+                            vertical: 9 * u,
+                          ),
+                          decoration: BoxDecoration(
+                            color: _kWhite,
+                            borderRadius: BorderRadius.circular(14 * u),
+                            border: Border.all(color: _kInk, width: 1.8 * u),
+                            boxShadow: <BoxShadow>[
+                              BoxShadow(
+                                color: _kInk,
+                                offset: Offset(2 * u, 2 * u),
+                                blurRadius: 0,
+                              ),
+                            ],
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              Icon(Icons.list, size: 18 * u, color: _kInk),
+                              SizedBox(width: 6 * u),
+                              Text(
+                                'List',
+                                style: TextStyle(
+                                  fontFamily: 'Inter',
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 14 * u,
+                                  color: _kInk,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    )
+                  else
+                    Positioned(
+                      right: 14 * u,
+                      top: currentMapHeight * 0.62 + 54 * u,
+                      child: _RoundMapButton(
+                        u: u,
+                        icon: Icons.map_outlined,
+                        onTap: () => setState(
+                          () => _extent = _extent == _SheetExtent.full
+                              ? _SheetExtent.half
+                              : _SheetExtent.peek,
+                        ),
+                      ),
                     ),
-                  ),
                 ],
               ),
             ),
 
-            // ---- Top chrome ----
-            // Raised: location chip + search + bell. Peek (design 1):
-            // back button + "locality · radius · N offers" pill.
+            // ---- Top chrome per extent ----
+            // full: search/map rounds. half: location chip + search +
+            // bell. peek: back button + "locality · radius · N offers".
             Positioned(
               left: 14 * u,
               right: 14 * u,
               top: topInset + 10 * u,
-              child: _raised
+              child: _extent == _SheetExtent.full
+                  ? Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: <Widget>[
+                        _RoundMapButton(
+                          u: u,
+                          icon: Icons.search,
+                          onTap: _openSearch,
+                        ),
+                        SizedBox(width: 10 * u),
+                        _RoundMapButton(
+                          u: u,
+                          icon: Icons.map_outlined,
+                          onTap: () =>
+                              setState(() => _extent = _SheetExtent.half),
+                        ),
+                      ],
+                    )
+                  : _extent == _SheetExtent.half
                   ? Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
@@ -782,71 +967,77 @@ class _HomeScreenState extends State<HomeScreen> {
                           child: _StickerBox(
                             u: u,
                             onTap: _editLocation,
-                            child: Padding(
-                              padding: EdgeInsets.symmetric(
-                                horizontal: 14 * u,
-                                vertical: 10 * u,
-                              ),
-                              child: Row(
-                                children: <Widget>[
-                                  Icon(
-                                    Icons.my_location,
-                                    size: 22 * u,
-                                    color: _kOrange,
-                                  ),
-                                  SizedBox(width: 10 * u),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: <Widget>[
-                                        Text(
-                                          'YOUR LOCATION',
-                                          style: TextStyle(
-                                            fontFamily: 'IBMPlexMono',
-                                            fontWeight: FontWeight.w500,
-                                            fontSize: 11 * u,
-                                            letterSpacing: 1.6 * u,
-                                            color: _kMuted,
+                            // Fixed 48u height — exactly matching the
+                            // search/bell square buttons beside it (the
+                            // design's top row is one uniform height).
+                            child: SizedBox(
+                              height: 48 * u,
+                              child: Padding(
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: 14 * u,
+                                ),
+                                child: Row(
+                                  children: <Widget>[
+                                    Icon(
+                                      Icons.my_location,
+                                      size: 22 * u,
+                                      color: _kOrange,
+                                    ),
+                                    SizedBox(width: 10 * u),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: <Widget>[
+                                          Text(
+                                            'YOUR LOCATION',
+                                            style: TextStyle(
+                                              fontFamily: 'IBMPlexMono',
+                                              fontWeight: FontWeight.w500,
+                                              fontSize: 11 * u,
+                                              letterSpacing: 1.6 * u,
+                                              color: _kMuted,
+                                            ),
                                           ),
-                                        ),
-                                        SizedBox(height: 2 * u),
-                                        Row(
-                                          children: <Widget>[
-                                            Flexible(
-                                              child: Text(
-                                                _locality,
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: TextStyle(
-                                                  fontFamily: 'Inter',
-                                                  fontWeight: FontWeight.w800,
-                                                  fontSize: 17 * u,
-                                                  color: _kInk,
+                                          SizedBox(height: 2 * u),
+                                          Row(
+                                            children: <Widget>[
+                                              Flexible(
+                                                child: Text(
+                                                  _locality,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    fontFamily: 'Inter',
+                                                    fontWeight: FontWeight.w800,
+                                                    fontSize: 17 * u,
+                                                    color: _kInk,
+                                                  ),
                                                 ),
                                               ),
-                                            ),
-                                            Text(
-                                              ' · $_radiusLabel',
-                                              style: TextStyle(
-                                                fontFamily: 'Inter',
-                                                fontWeight: FontWeight.w600,
-                                                fontSize: 17 * u,
-                                                color: _kMuted,
+                                              Text(
+                                                ' · $_radiusLabel',
+                                                style: TextStyle(
+                                                  fontFamily: 'Inter',
+                                                  fontWeight: FontWeight.w600,
+                                                  fontSize: 17 * u,
+                                                  color: _kMuted,
+                                                ),
                                               ),
-                                            ),
-                                          ],
-                                        ),
-                                      ],
+                                            ],
+                                          ),
+                                        ],
+                                      ),
                                     ),
-                                  ),
-                                  Icon(
-                                    Icons.keyboard_arrow_down,
-                                    size: 22 * u,
-                                    color: _kInk,
-                                  ),
-                                ],
+                                    Icon(
+                                      Icons.keyboard_arrow_down,
+                                      size: 22 * u,
+                                      color: _kInk,
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
                           ),
@@ -883,7 +1074,14 @@ class _HomeScreenState extends State<HomeScreen> {
                         _RoundMapButton(
                           u: u,
                           icon: Icons.arrow_back_ios_new,
-                          onTap: _editLocation,
+                          // Back: return to the default home screen
+                          // (Nearby tab, half-raised sheet). The
+                          // location pill beside it opens Change
+                          // Location instead.
+                          onTap: () => setState(() {
+                            _tab = _HomeTab.nearby;
+                            _extent = _SheetExtent.half;
+                          }),
                         ),
                         SizedBox(width: 10 * u),
                         Expanded(
@@ -925,8 +1123,8 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
             ),
 
-            // ---- Category pills (peek state, on the map) ----
-            if (!_raised)
+            // ---- Category pills on the map (half + peek) ----
+            if (_extent != _SheetExtent.full)
               Positioned(
                 left: 0,
                 right: 0,
@@ -936,16 +1134,19 @@ class _HomeScreenState extends State<HomeScreen> {
                   padding: EdgeInsets.symmetric(horizontal: 14 * u),
                   child: Row(
                     children: <Widget>[
-                      // Filters lead pill (design 1): opens the sort sheet.
-                      _CategoryChip(
-                        u: u,
-                        label: _activeFilterCount > 0
-                            ? 'Filters · $_activeFilterCount'
-                            : 'Filters',
-                        selected: _activeFilterCount > 0,
-                        onTap: _openSortSheet,
-                      ),
-                      SizedBox(width: 8 * u),
+                      // Filters lead pill (peek/design 3 only): opens
+                      // the sort sheet.
+                      if (_extent == _SheetExtent.peek) ...<Widget>[
+                        _CategoryChip(
+                          u: u,
+                          label: _activeFilterCount > 0
+                              ? 'Filters · $_activeFilterCount'
+                              : 'Filters',
+                          selected: _activeFilterCount > 0,
+                          onTap: _openSortSheet,
+                        ),
+                        SizedBox(width: 8 * u),
+                      ],
                       for (final String c in _categoryOptions) ...<Widget>[
                         _CategoryChip(
                           u: u,
@@ -963,28 +1164,35 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
 
-            // ---- Bottom sheet: peek (selected offer) <-> raised (list) ----
+            // ---- Bottom sheet: peek <-> half <-> full ----
             Builder(
               builder: (BuildContext context) {
-                final double peekTop = mapHeight - 26 * u;
-                final double raisedTop = size.height * 0.14;
-                final double sheetTop =
-                    ((_raised ? raisedTop : peekTop) + _dragDy).clamp(
-                      raisedTop,
-                      peekTop,
-                    );
+                final double startTop = switch (_extent) {
+                  _SheetExtent.peek => peekTop,
+                  _SheetExtent.half => halfTop,
+                  _SheetExtent.full => fullTop,
+                };
+                final double sheetTop = (startTop + _dragDy).clamp(
+                  fullTop,
+                  peekTop,
+                );
+                final bool isPeek = _extent == _SheetExtent.peek;
                 final Widget sheet = Container(
                   decoration: BoxDecoration(
-                    color: _kCream,
-                    border: Border.all(color: _kInk, width: 2 * u),
+                    // Peek is a floating card over the full-screen map:
+                    // no cream sheet background, no border.
+                    color: isPeek ? Colors.transparent : _kCream,
+                    border: isPeek
+                        ? Border.all(color: Colors.transparent, width: 0)
+                        : Border.all(color: _kInk, width: 2 * u),
                     borderRadius: BorderRadius.vertical(
                       top: Radius.circular(26 * u),
                     ),
                   ),
                   child: Column(
                     children: <Widget>[
-                      _sheetHandle(u, peekTop, raisedTop),
-                      if (_raised)
+                      _sheetHandle(u, peekTop, halfTop, fullTop),
+                      if (!isPeek)
                         // Tab switches swap instantly; the incoming list's
                         // staggered card entrance is the transition (an
                         // AnimatedSwitcher cross-fade here ghosted against
@@ -1001,7 +1209,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     left: 0,
                     right: 0,
                     top: sheetTop,
-                    bottom: _raised ? tabBarHeight : 0,
+                    bottom: isPeek ? 0 : tabBarHeight,
                     child: sheet,
                   );
                 }
@@ -1011,14 +1219,14 @@ class _HomeScreenState extends State<HomeScreen> {
                   left: 0,
                   right: 0,
                   top: sheetTop,
-                  bottom: _raised ? tabBarHeight : 0,
+                  bottom: isPeek ? 0 : tabBarHeight,
                   child: sheet,
                 );
               },
             ),
 
-            // ---- Bottom tab bar (raised state only; peek is map-first) ----
-            if (_raised)
+            // ---- Bottom tab bar (half + full; hidden in peek) ----
+            if (_extent != _SheetExtent.peek)
               Positioned(
                 left: 0,
                 right: 0,
@@ -1057,24 +1265,39 @@ class _HomeScreenState extends State<HomeScreen> {
     final Size size = MediaQuery.sizeOf(context);
     final double centerX = size.width / 2;
     final double centerY = mapHeight * 0.56;
-    final double pxPerKm = (size.width * 0.92) / (2 * widget.radiusKm);
+    // Matches NearZoopMap's fit-to-circle framing: the radius spans
+    // ~92% of the map width, so pills sit at their true offsets.
+    final double pxPerKm = (size.width * 0.92) / (2 * _radiusKm);
     final double x = centerX + o.offsetKm.dx * pxPerKm;
     final double y = centerY - o.offsetKm.dy * pxPerKm;
-    return Offset(
-      x.clamp(36 * u, size.width - 36 * u),
-      y.clamp(120 * u, mapHeight - 30 * u),
-    );
+    // In the full extent the visible map is a sliver, so the lower
+    // clamp bound must not exceed the upper one.
+    final double minY = math.min(120 * u, mapHeight);
+    final double maxY = math.max(minY, mapHeight - 30 * u);
+    return Offset(x.clamp(36 * u, size.width - 36 * u), y.clamp(minY, maxY));
   }
 
-  /// Drag handle: drag down → peek, drag up → raised; a plain tap
-  /// toggles (same as before).
-  Widget _sheetHandle(double u, double peekTop, double raisedTop) {
+  /// Drag handle: drag down → peek, up → full; a plain tap steps up
+  /// one extent (peek → half → full → half).
+  Widget _sheetHandle(
+    double u,
+    double peekTop,
+    double halfTop,
+    double fullTop,
+  ) {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onPanStart: _onHandlePanStart,
       onPanUpdate: _onHandlePanUpdate,
-      onPanEnd: (DragEndDetails d) => _onHandlePanEnd(d, peekTop, raisedTop),
-      onTap: () => setState(() => _raised = !_raised),
+      onPanEnd: (DragEndDetails d) =>
+          _onHandlePanEnd(d, peekTop, halfTop, fullTop),
+      onTap: () => setState(
+        () => _extent = switch (_extent) {
+          _SheetExtent.peek => _SheetExtent.half,
+          _SheetExtent.half => _SheetExtent.full,
+          _SheetExtent.full => _SheetExtent.half,
+        },
+      ),
       child: Padding(
         padding: EdgeInsets.only(top: 10 * u, bottom: 8 * u),
         child: Container(
@@ -1208,15 +1431,67 @@ class _HomeScreenState extends State<HomeScreen> {
                 ],
               ),
             ),
-          SizedBox(height: 12 * u),
-          SignInCta(
-            label: 'Directions · Google Maps',
-            onTap: selected == null ? null : () => _openDirections(selected),
-            icon: Icons.navigation_outlined,
-            width: double.infinity,
-            height: 52 * u,
-            fontSize: 16 * u,
-          ),
+          if (selected != null) ...<Widget>[
+            SizedBox(height: 12 * u),
+            SignInCta(
+              label: 'Directions · Google Maps',
+              onTap: () => _openDirections(selected),
+              icon: Icons.navigation_outlined,
+              width: double.infinity,
+              height: 52 * u,
+              fontSize: 16 * u,
+            ),
+          ] else
+            // No offers in range: a proper message card instead of a
+            // dead Directions button.
+            Container(
+              decoration: BoxDecoration(
+                color: _kWhite,
+                borderRadius: BorderRadius.circular(18 * u),
+                border: Border.all(color: _kInk, width: 2 * u),
+                boxShadow: <BoxShadow>[
+                  BoxShadow(
+                    color: _kInk,
+                    offset: Offset(3 * u, 3 * u),
+                    blurRadius: 0,
+                  ),
+                ],
+              ),
+              padding: EdgeInsets.all(16 * u),
+              child: Row(
+                children: <Widget>[
+                  Icon(Icons.search_off, size: 26 * u, color: _kMuted),
+                  SizedBox(width: 12 * u),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          'No offers nearby yet',
+                          style: TextStyle(
+                            fontFamily: 'Inter',
+                            fontWeight: FontWeight.w800,
+                            fontSize: 16 * u,
+                            color: _kInk,
+                          ),
+                        ),
+                        SizedBox(height: 3 * u),
+                        Text(
+                          kCopyLiveOffersAreOutThere,
+                          style: TextStyle(
+                            fontFamily: 'Inter',
+                            fontWeight: FontWeight.w500,
+                            fontSize: 13 * u,
+                            height: 1.3,
+                            color: _kMuted,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
         ],
       ),
     );
@@ -1238,7 +1513,11 @@ class _HomeScreenState extends State<HomeScreen> {
     final bool active = _tab == tab;
     return Expanded(
       child: TapFeedback.link(
-        onTap: () => setState(() => _tab = tab),
+        onTap: () => setState(() {
+          _tab = tab;
+          // Explore opens on the full-screen Categories grid.
+          if (tab == _HomeTab.explore) _extent = _SheetExtent.full;
+        }),
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: <Widget>[
@@ -1273,19 +1552,243 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  /// Saved tab (designs 1–2): header, Offers/Followed/Recent chips,
+  /// then either the empty handler (big yellow bookmark tile, hint
+  /// card, Browse CTA) or the saved list split into active offers and
+  /// a greyed "No longer available" section with Remove ended offers.
+  Widget _savedTab(double u) {
+    final List<HomeOffer> saved =
+        _offers.where((HomeOffer o) => _savedIds.contains(o.id)).toList()
+          ..sort((a, b) => a.distanceKm.compareTo(b.distanceKm));
+    final List<HomeOffer> active = saved
+        .where((HomeOffer o) => !o.expired)
+        .toList();
+    final List<HomeOffer> ended = saved
+        .where((HomeOffer o) => o.expired)
+        .toList();
+
+    Widget offerCard(HomeOffer o, int i) {
+      return StaggerIn(
+        delay: Duration(milliseconds: i < 8 ? i * 55 : 0),
+        child: HomeOfferCard(
+          u: u,
+          offer: o,
+          saved: true,
+          selected: o.id == _selectedOfferId,
+          onTap: () => setState(() => _selectedOfferId = o.id),
+          onToggleSave: () => _toggleSaved(o),
+        ),
+      );
+    }
+
+    return ListView(
+      padding: EdgeInsets.fromLTRB(18 * u, 10 * u, 18 * u, 18 * u),
+      children: <Widget>[
+        Text(
+          'Saved',
+          style: TextStyle(
+            fontFamily: 'Inter',
+            fontWeight: FontWeight.w900,
+            fontSize: 30 * u,
+            letterSpacing: -0.5 * u,
+            color: _kInk,
+          ),
+        ),
+        SizedBox(height: 4 * u),
+        Text(
+          _signedInPhone != null
+              ? 'Synced to your account'
+              : 'Saved on this device',
+          style: TextStyle(
+            fontFamily: 'Inter',
+            fontWeight: FontWeight.w500,
+            fontSize: 14.5 * u,
+            color: _kMuted,
+          ),
+        ),
+        SizedBox(height: 14 * u),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: <Widget>[
+              _CategoryChip(
+                u: u,
+                label: 'Offers · ${saved.length}',
+                selected: true,
+                onTap: () {},
+              ),
+              SizedBox(width: 8 * u),
+              _CategoryChip(
+                u: u,
+                label: 'Followed shops · 0',
+                selected: false,
+                onTap: () => _comingSoon('Following shops'),
+              ),
+              SizedBox(width: 8 * u),
+              _CategoryChip(
+                u: u,
+                label: 'Recently viewed',
+                selected: false,
+                onTap: () => _comingSoon('Recently viewed'),
+              ),
+            ],
+          ),
+        ),
+        SizedBox(height: 20 * u),
+        if (saved.isEmpty)
+          _savedEmpty(u)
+        else ...<Widget>[
+          for (int i = 0; i < active.length; i++) ...<Widget>[
+            if (i > 0) SizedBox(height: 12 * u),
+            offerCard(active[i], i),
+          ],
+          if (ended.isNotEmpty) ...<Widget>[
+            SizedBox(height: 20 * u),
+            _sectionLabel(u, 'NO LONGER AVAILABLE'),
+            SizedBox(height: 10 * u),
+            for (int i = 0; i < ended.length; i++) ...<Widget>[
+              if (i > 0) SizedBox(height: 12 * u),
+              offerCard(ended[i], active.length + i),
+            ],
+            SizedBox(height: 12 * u),
+            TapFeedback.link(
+              animate: false,
+              onTap: () {
+                for (final HomeOffer o in List<HomeOffer>.from(ended)) {
+                  _toggleSaved(o);
+                }
+              },
+              child: Text(
+                'Remove ended offers',
+                style: TextStyle(
+                  fontFamily: 'Inter',
+                  fontWeight: FontWeight.w800,
+                  fontSize: 15 * u,
+                  color: _kOrange,
+                ),
+              ),
+            ),
+          ],
+        ],
+      ],
+    );
+  }
+
+  /// Saved empty handler (design 1): tilted yellow bookmark tile,
+  /// heading, explainer, the "look for this bookmark" hint card and
+  /// the Browse nearby offers CTA.
+  Widget _savedEmpty(double u) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Align(
+          alignment: Alignment.centerLeft,
+          child: Transform.rotate(
+            angle: -0.06,
+            child: Container(
+              width: 118 * u,
+              height: 118 * u,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: _kYellow,
+                borderRadius: BorderRadius.circular(24 * u),
+                border: Border.all(color: _kInk, width: 2 * u),
+                boxShadow: <BoxShadow>[
+                  BoxShadow(
+                    color: _kInk,
+                    offset: Offset(3 * u, 3 * u),
+                    blurRadius: 0,
+                  ),
+                ],
+              ),
+              child: Icon(Icons.bookmark_border, size: 56 * u, color: _kInk),
+            ),
+          ),
+        ),
+        SizedBox(height: 22 * u),
+        Text(
+          kCopyNothingSavedYet,
+          style: TextStyle(
+            fontFamily: 'Inter',
+            fontWeight: FontWeight.w900,
+            fontSize: 28 * u,
+            letterSpacing: -0.5 * u,
+            color: _kInk,
+          ),
+        ),
+        SizedBox(height: 8 * u),
+        Text(
+          'Tap the bookmark on any offer to keep it here. '
+          'We’ll remind you before it ends, if you want.',
+          style: TextStyle(
+            fontFamily: 'Inter',
+            fontWeight: FontWeight.w500,
+            fontSize: 15 * u,
+            height: 1.4,
+            color: _kMuted,
+          ),
+        ),
+        SizedBox(height: 18 * u),
+        Container(
+          decoration: BoxDecoration(
+            color: _kTagBeige,
+            borderRadius: BorderRadius.circular(16 * u),
+          ),
+          padding: EdgeInsets.all(14 * u),
+          child: Row(
+            children: <Widget>[
+              Container(
+                width: 44 * u,
+                height: 44 * u,
+                alignment: Alignment.center,
+                decoration: const BoxDecoration(
+                  color: _kWhite,
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(Icons.bookmark, size: 22 * u, color: _kOrange),
+              ),
+              SizedBox(width: 12 * u),
+              Expanded(
+                child: Text(
+                  'Look for this on every offer card',
+                  style: TextStyle(
+                    fontFamily: 'Inter',
+                    fontWeight: FontWeight.w700,
+                    fontSize: 15 * u,
+                    color: _kInk,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        SizedBox(height: 18 * u),
+        SignInCta(
+          label: 'Browse nearby offers',
+          onTap: () => setState(() {
+            _tab = _HomeTab.nearby;
+            _extent = _SheetExtent.half;
+          }),
+          width: double.infinity,
+          height: 52 * u,
+          fontSize: 16 * u,
+        ),
+      ],
+    );
+  }
+
   Widget _sheetBody(double u) {
     switch (_tab) {
       case _HomeTab.you:
         return _youTab(u);
       case _HomeTab.saved:
-        return _offerList(
-          u,
-          emptyTitle: kCopyNothingSavedYet,
-          emptyBody: kCopyBookmarkAnOffer,
-        );
+        return _savedTab(u);
       case _HomeTab.nearby:
-      case _HomeTab.explore:
         return _offerList(u);
+      case _HomeTab.explore:
+        // Explore opens on the Categories grid (design
+        // "10 _ Categories"); picking a tile filters the list below.
+        return _category == 'All' ? _categoriesGrid(u) : _offerList(u);
     }
   }
 
@@ -1293,7 +1796,7 @@ class _HomeScreenState extends State<HomeScreen> {
   /// Category dropdowns, active-filter chips and the count line.
   Widget _exploreHeader(double u, List<HomeOffer> visible) {
     final int inRadius = _offers
-        .where((HomeOffer o) => o.distanceKm <= widget.radiusKm)
+        .where((HomeOffer o) => o.distanceKm <= _radiusKm)
         .length;
     final String sortLabel = switch (_sort) {
       _SortMode.nearest => kSortLabels[0],
@@ -1439,9 +1942,271 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  /// Categories grid (design "10 _ Categories"): back button, title,
+  /// subtitle with the live radius, a wide hero tile for the first
+  /// category and two-column tiles after it. Each tile shows the
+  /// category name, a "live offers" caption and the count of offers
+  /// in that category within the radius. (The design's Bengali labels
+  /// are deliberately omitted.) Tapping a tile filters Explore.
+  Widget _categoriesGrid(double u) {
+    final List<String> cats = _categoryOptions;
+    int countFor(String c) => _offers
+        .where(
+          (HomeOffer o) =>
+              o.category == c && o.distanceKm <= _radiusKm && !o.expired,
+        )
+        .length;
+    return ListView(
+      padding: EdgeInsets.fromLTRB(18 * u, 10 * u, 18 * u, 18 * u),
+      children: <Widget>[
+        Text(
+          'Categories',
+          style: TextStyle(
+            fontFamily: 'Inter',
+            fontWeight: FontWeight.w900,
+            fontSize: 34 * u,
+            letterSpacing: -0.5 * u,
+            color: _kInk,
+          ),
+        ),
+        SizedBox(height: 4 * u),
+        Text(
+          'Live offers in each, within $_radiusLabel',
+          style: TextStyle(
+            fontFamily: 'Inter',
+            fontWeight: FontWeight.w500,
+            fontSize: 14.5 * u,
+            color: _kMuted,
+          ),
+        ),
+        SizedBox(height: 16 * u),
+        if (cats.isNotEmpty) ...<Widget>[
+          _categoryTile(u, cats.first, countFor(cats.first), hero: true),
+          SizedBox(height: 10 * u),
+          GridView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 2,
+              mainAxisSpacing: 10 * u,
+              crossAxisSpacing: 10 * u,
+              childAspectRatio: 1.18,
+            ),
+            itemCount: cats.length - 1,
+            itemBuilder: (BuildContext context, int i) {
+              final String c = cats[i + 1];
+              return _categoryTile(u, c, countFor(c), hero: false);
+            },
+          ),
+        ],
+      ],
+    );
+  }
+
+  /// Tile colours from the design, by category; unseen categories
+  /// cycle through the same palette.
+  ({Color bg, Color fg}) _tileColors(String category) {
+    const Map<String, ({Color bg, Color fg})> palette =
+        <String, ({Color bg, Color fg})>{
+          'Food': (bg: Color(0xFFFF4B2B), fg: _kWhite),
+          'Mishti': (bg: Color(0xFFFFC631), fg: _kInk),
+          'Fashion': (bg: Color(0xFFFF8FBE), fg: _kInk),
+          'Groceries': (bg: Color(0xFF17A34A), fg: _kWhite),
+          'Electronics': (bg: Color(0xFF6C4CF1), fg: _kWhite),
+          'Beauty': (bg: Color(0xFFFFC631), fg: _kInk),
+          'Services': (bg: Color(0xFFFF4B2B), fg: _kWhite),
+        };
+    final ({Color bg, Color fg})? hit = palette[category];
+    if (hit != null) return hit;
+    const List<({Color bg, Color fg})> cycle = <({Color bg, Color fg})>[
+      (bg: Color(0xFFFF4B2B), fg: _kWhite),
+      (bg: Color(0xFFFFC631), fg: _kInk),
+      (bg: Color(0xFFFF8FBE), fg: _kInk),
+      (bg: Color(0xFF17A34A), fg: _kWhite),
+      (bg: Color(0xFF6C4CF1), fg: _kWhite),
+      (bg: Color(0xFF7FC8F8), fg: _kInk),
+    ];
+    final int index = _categories.indexOf(category);
+    return cycle[(index < 0 ? category.hashCode : index) % cycle.length];
+  }
+
+  Widget _categoryTile(
+    double u,
+    String category,
+    int count, {
+    required bool hero,
+  }) {
+    final ({Color bg, Color fg}) colors = _tileColors(category);
+    return TapFeedback.sticker(
+      onTap: () => setState(() => _category = category),
+      child: Container(
+        height: hero ? 168 * u : null,
+        decoration: BoxDecoration(
+          color: colors.bg,
+          borderRadius: BorderRadius.circular(18 * u),
+          border: Border.all(color: _kInk, width: 2 * u),
+          boxShadow: <BoxShadow>[
+            BoxShadow(
+              color: _kInk,
+              offset: Offset(3 * u, 3 * u),
+              blurRadius: 0,
+            ),
+          ],
+        ),
+        child: Stack(
+          children: <Widget>[
+            Positioned(
+              top: 12 * u,
+              right: 16 * u,
+              child: Text(
+                '$count',
+                style: TextStyle(
+                  fontFamily: 'Inter',
+                  fontWeight: FontWeight.w900,
+                  fontSize: (hero ? 40 : 30) * u,
+                  color: colors.fg,
+                ),
+              ),
+            ),
+            Positioned(
+              left: 16 * u,
+              bottom: 14 * u,
+              right: 16 * u,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text(
+                    category,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: 'Inter',
+                      fontWeight: FontWeight.w900,
+                      fontSize: (hero ? 34 : 21) * u,
+                      letterSpacing: -0.5 * u,
+                      color: colors.fg,
+                    ),
+                  ),
+                  SizedBox(height: 2 * u),
+                  Text(
+                    'live offers',
+                    style: TextStyle(
+                      fontFamily: 'Inter',
+                      fontWeight: FontWeight.w600,
+                      fontSize: 12.5 * u,
+                      color: colors.fg,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Skeleton loading sheet (design): a header bar and three offer-card
+  /// placeholders (tile + text lines) in flat tan on cream, shown while
+  /// the first feed snapshot is in flight.
+  Widget _loadingSheet(double u) {
+    Widget bar(double widthFactor, double height) {
+      return Container(
+        height: height,
+        decoration: BoxDecoration(
+          color: _kSkeleton,
+          borderRadius: BorderRadius.circular(height / 2),
+        ),
+        child: FractionallySizedBox(
+          widthFactor: widthFactor,
+          alignment: Alignment.centerLeft,
+          child: const SizedBox.shrink(),
+        ),
+      );
+    }
+
+    Widget skeletonCard() {
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: <Widget>[
+          Container(
+            width: 84 * u,
+            height: 84 * u,
+            decoration: BoxDecoration(
+              color: _kSkeleton,
+              borderRadius: BorderRadius.circular(14 * u),
+            ),
+          ),
+          SizedBox(width: 14 * u),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                bar(1.0, 16 * u),
+                SizedBox(height: 8 * u),
+                bar(0.6, 12 * u),
+                SizedBox(height: 8 * u),
+                bar(0.75, 20 * u),
+              ],
+            ),
+          ),
+        ],
+      );
+    }
+
+    return Column(
+      key: const Key('home-loading-skeleton'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Padding(
+          padding: EdgeInsets.fromLTRB(18 * u, 12 * u, 14 * u, 4 * u),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: SizedBox(width: 200 * u, child: bar(1.0, 26 * u)),
+          ),
+        ),
+        Expanded(
+          child: ListView(
+            padding: EdgeInsets.fromLTRB(18 * u, 10 * u, 18 * u, 16 * u),
+            physics: const NeverScrollableScrollPhysics(),
+            children: <Widget>[
+              skeletonCard(),
+              SizedBox(height: 12 * u),
+              skeletonCard(),
+              SizedBox(height: 12 * u),
+              skeletonCard(),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _offerList(double u, {String? emptyTitle, String? emptyBody}) {
+    // First feed snapshot still in flight: skeleton sheet.
+    if (_loading && _tab != _HomeTab.saved) return _loadingSheet(u);
     final List<HomeOffer> visible = _visibleOffers;
     final bool nearby = _tab == _HomeTab.nearby;
+    // Empty-state copy resolved per situation (saved tab overrides via
+    // emptyTitle/emptyBody): feed error, active filter, nearby, explore.
+    final bool filterActive = _category != 'All';
+    final String resolvedEmptyTitle =
+        emptyTitle ??
+        (_feedError && nearby
+            ? kCopyCouldntLoadOffers
+            : filterActive
+            ? kCopyNoOffersMatchFilters
+            : nearby
+            ? 'No offers nearby yet.'
+            : kCopyNothingToExplore);
+    final String resolvedEmptyBody =
+        emptyBody ??
+        (_feedError && nearby
+            ? kCopyCheckConnectionList
+            : filterActive || nearby
+            ? kCopyLiveOffersAreOutThere
+            : kCopyTheFirstOffers);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
@@ -1523,7 +2288,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         Expanded(
           child: visible.isEmpty
-              ? _emptyState(u, emptyTitle, emptyBody)
+              ? _emptyState(u, resolvedEmptyTitle, resolvedEmptyBody)
               : ListView.separated(
                   padding: EdgeInsets.fromLTRB(14 * u, 8 * u, 14 * u, 16 * u),
                   itemCount: visible.length,
@@ -1552,93 +2317,98 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _emptyState(double u, String? title, String? body) {
-    return Center(
-      child: Padding(
-        padding: EdgeInsets.all(24 * u),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Icon(Icons.search_off, size: 40 * u, color: _kMuted),
-            SizedBox(height: 12 * u),
-            Text(
-              title ?? kCopyNothingToExplore,
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontFamily: 'Inter',
-                fontWeight: FontWeight.w800,
-                fontSize: 18 * u,
-                color: _kInk,
+    // Centred when there's room; scrollable when the sheet is still
+    // animating to a taller snap point (body swaps instantly, height
+    // catches up over 300ms — a plain Column would overflow then).
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        return SingleChildScrollView(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: constraints.maxHeight),
+            child: Center(
+              child: Padding(
+                padding: EdgeInsets.all(24 * u),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Icon(Icons.search_off, size: 40 * u, color: _kMuted),
+                    SizedBox(height: 12 * u),
+                    Text(
+                      title ?? kCopyNothingToExplore,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontFamily: 'Inter',
+                        fontWeight: FontWeight.w800,
+                        fontSize: 18 * u,
+                        color: _kInk,
+                      ),
+                    ),
+                    SizedBox(height: 6 * u),
+                    Text(
+                      body ?? kCopyOffersLandHere,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontFamily: 'Inter',
+                        fontWeight: FontWeight.w500,
+                        fontSize: 14 * u,
+                        height: 1.35,
+                        color: _kMuted,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
-            SizedBox(height: 6 * u),
-            Text(
-              body ?? kCopyOffersLandHere,
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontFamily: 'Inter',
-                fontWeight: FontWeight.w500,
-                fontSize: 14 * u,
-                height: 1.35,
-                color: _kMuted,
-              ),
-            ),
-          ],
-        ),
-      ),
+          ),
+        );
+      },
     );
   }
 
   Widget _youTab(double u) {
-    return ListView(
-      padding: EdgeInsets.all(18 * u),
-      children: <Widget>[
-        Text(
-          'You',
-          style: TextStyle(
-            fontFamily: 'Inter',
-            fontWeight: FontWeight.w900,
-            fontSize: 26 * u,
-            color: _kInk,
-          ),
-        ),
-        SizedBox(height: 10 * u),
-        _StickerBox(
-          u: u,
-          child: Padding(
-            padding: EdgeInsets.all(16 * u),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Text(
-                  _signedInPhone != null ? 'Signed in' : kCopyBrowsingAsGuest,
-                  style: TextStyle(
-                    fontFamily: 'Inter',
-                    fontWeight: FontWeight.w800,
-                    fontSize: 17 * u,
-                    color: _kInk,
+    // Profile design appears only when signed in; guests keep the
+    // sign-in prompt card.
+    if (_signedInPhone == null) {
+      return ListView(
+        padding: EdgeInsets.all(18 * u),
+        children: <Widget>[
+          _youTitle(u),
+          SizedBox(height: 10 * u),
+          _StickerBox(
+            u: u,
+            child: Padding(
+              padding: EdgeInsets.all(16 * u),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    kCopyBrowsingAsGuest,
+                    style: TextStyle(
+                      fontFamily: 'Inter',
+                      fontWeight: FontWeight.w800,
+                      fontSize: 17 * u,
+                      color: _kInk,
+                    ),
                   ),
-                ),
-                SizedBox(height: 6 * u),
-                Text(
-                  _signedInPhone != null
-                      ? 'Signed in as $_signedInPhone. Your saved offers and claimed coupons stay tied to this number.'
-                      : kCopyGuestCopy,
-                  style: TextStyle(
-                    fontFamily: 'Inter',
-                    fontWeight: FontWeight.w500,
-                    fontSize: 14 * u,
-                    height: 1.4,
-                    color: _kMuted,
+                  SizedBox(height: 6 * u),
+                  Text(
+                    kCopyGuestCopy,
+                    style: TextStyle(
+                      fontFamily: 'Inter',
+                      fontWeight: FontWeight.w500,
+                      fontSize: 14 * u,
+                      height: 1.4,
+                      color: _kMuted,
+                    ),
                   ),
-                ),
-                SizedBox(height: 14 * u),
-                if (_signedInPhone == null)
+                  SizedBox(height: 14 * u),
                   TapFeedback.sticker(
                     onTap: () async {
                       final bool? ok = await Navigator.of(context).push<bool>(
                         MaterialPageRoute<bool>(
                           builder: (_) => SignInScreen(
                             phoneAuthService: widget.phoneAuthService,
+                            subtitle: 'Sign in to save offers to your account and claim coupons at the counter.',
                           ),
                         ),
                       );
@@ -1673,52 +2443,418 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     ),
                   ),
-                if (_signedInPhone != null)
-                  TapFeedback.sticker(
-                    onTap: () async {
-                      await _data?.signOut();
-                      if (!mounted) return;
-                      setState(() => _signedInPhone = null);
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Signed out. Browsing as guest.'),
-                          backgroundColor: _kInk,
-                        ),
-                      );
-                    },
-                    child: Container(
-                      padding: EdgeInsets.symmetric(
-                        horizontal: 22 * u,
-                        vertical: 11 * u,
-                      ),
-                      decoration: BoxDecoration(
-                        color: _kWhite,
-                        borderRadius: BorderRadius.circular(14 * u),
-                        border: Border.all(color: _kInk, width: 1.8 * u),
-                        boxShadow: <BoxShadow>[
-                          BoxShadow(
-                            color: _kInk,
-                            offset: Offset(3 * u, 3 * u),
-                            blurRadius: 0,
-                          ),
-                        ],
-                      ),
-                      child: Text(
-                        'Sign out',
-                        style: TextStyle(
-                          fontFamily: 'Inter',
-                          fontWeight: FontWeight.w800,
-                          fontSize: 15 * u,
-                          color: _kInk,
-                        ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+    return _signedInProfile(u);
+  }
+
+  Widget _youTitle(double u) {
+    return Text(
+      'You',
+      style: TextStyle(
+        fontFamily: 'Inter',
+        fontWeight: FontWeight.w900,
+        fontSize: 26 * u,
+        color: _kInk,
+      ),
+    );
+  }
+
+  void _comingSoon(String what) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('$what is coming soon.'), backgroundColor: _kInk),
+    );
+  }
+
+  /// Signed-in profile (design): yellow identity card (masked phone —
+  /// the only real identity data phone auth gives us), stats row with
+  /// the live saved count, Activity and Preferences menu cards.
+  Widget _signedInProfile(double u) {
+    final String phone = _signedInPhone!;
+    final String digits = phone.replaceAll(RegExp(r'[^0-9]'), '');
+    final String national = digits.length > 10
+        ? digits.substring(digits.length - 10)
+        : digits;
+    final String masked = '+91 ${maskNationalNumber(national)}';
+    return ListView(
+      padding: EdgeInsets.all(18 * u),
+      children: <Widget>[
+        // Identity card
+        Container(
+          decoration: BoxDecoration(
+            color: _kYellow,
+            borderRadius: BorderRadius.circular(18 * u),
+            border: Border.all(color: _kInk, width: 2 * u),
+            boxShadow: <BoxShadow>[
+              BoxShadow(
+                color: _kInk,
+                offset: Offset(3 * u, 3 * u),
+                blurRadius: 0,
+              ),
+            ],
+          ),
+          padding: EdgeInsets.all(16 * u),
+          child: Row(
+            children: <Widget>[
+              Container(
+                width: 56 * u,
+                height: 56 * u,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: _kOrange,
+                  borderRadius: BorderRadius.circular(16 * u),
+                  border: Border.all(color: _kInk, width: 2 * u),
+                ),
+                child: Text(
+                  'N',
+                  style: TextStyle(
+                    fontFamily: 'Inter',
+                    fontWeight: FontWeight.w900,
+                    fontSize: 28 * u,
+                    color: _kWhite,
+                  ),
+                ),
+              ),
+              SizedBox(width: 14 * u),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      masked,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontFamily: 'Inter',
+                        fontWeight: FontWeight.w900,
+                        fontSize: 20 * u,
+                        letterSpacing: -0.3 * u,
+                        color: _kInk,
                       ),
                     ),
+                    SizedBox(height: 2 * u),
+                    Text(
+                      'Signed in',
+                      style: TextStyle(
+                        fontFamily: 'Inter',
+                        fontWeight: FontWeight.w600,
+                        fontSize: 13.5 * u,
+                        color: _kMuted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              TapFeedback.pill(
+                onTap: () => _comingSoon('Profile editing'),
+                child: Container(
+                  width: 44 * u,
+                  height: 44 * u,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: _kWhite,
+                    shape: BoxShape.circle,
+                    border: Border.all(color: _kInk, width: 1.8 * u),
+                    boxShadow: <BoxShadow>[
+                      BoxShadow(
+                        color: _kInk,
+                        offset: Offset(2 * u, 2 * u),
+                        blurRadius: 0,
+                      ),
+                    ],
                   ),
+                  child: Icon(Icons.edit_outlined, size: 20 * u, color: _kInk),
+                ),
+              ),
+            ],
+          ),
+        ),
+        SizedBox(height: 16 * u),
+        // Stats row: Saved is live; Coupons/Following have no data
+        // source in the app yet, so they honestly read 0.
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: _statCard(
+                u,
+                Icons.bookmark_border,
+                '${_savedIds.length}',
+                'Saved',
+                onTap: () => setState(() {
+                  _tab = _HomeTab.saved;
+                  _extent = _SheetExtent.full;
+                }),
+              ),
+            ),
+            SizedBox(width: 10 * u),
+            Expanded(
+              child: _statCard(
+                u,
+                Icons.confirmation_number_outlined,
+                '0',
+                'Coupons',
+                onTap: () => _comingSoon('Coupons'),
+              ),
+            ),
+            SizedBox(width: 10 * u),
+            Expanded(
+              child: _statCard(
+                u,
+                Icons.storefront_outlined,
+                '0',
+                'Following',
+                onTap: () => _comingSoon('Following shops'),
+              ),
+            ),
+          ],
+        ),
+        SizedBox(height: 22 * u),
+        _sectionLabel(u, 'ACTIVITY'),
+        SizedBox(height: 10 * u),
+        _menuCard(u, <Widget>[
+          _profileRow(
+            u,
+            Icons.history,
+            'Recently viewed',
+            null,
+            () => _comingSoon('Recently viewed'),
+          ),
+          _profileRow(
+            u,
+            Icons.check,
+            'Redemption history',
+            'Only shop-verified redemptions',
+            () => _comingSoon('Redemption history'),
+          ),
+          _profileRow(
+            u,
+            Icons.account_balance_wallet_outlined,
+            'My savings',
+            null,
+            () => _comingSoon('My savings'),
+          ),
+          _profileRow(
+            u,
+            Icons.people_outline,
+            'Invite friends',
+            null,
+            () => _comingSoon('Inviting friends'),
+          ),
+        ]),
+        SizedBox(height: 22 * u),
+        _sectionLabel(u, 'PREFERENCES'),
+        SizedBox(height: 10 * u),
+        _menuCard(u, <Widget>[
+          _profileRow(
+            u,
+            Icons.notifications_none,
+            'Notifications',
+            'Nearby offers, expiry reminders',
+            () => _comingSoon('Notification settings'),
+          ),
+          _profileRow(
+            u,
+            Icons.auto_awesome_outlined,
+            'Interests',
+            _category == 'All' ? 'All nearby offers' : _category,
+            () => setState(() {
+              _tab = _HomeTab.explore;
+              _extent = _SheetExtent.full;
+            }),
+          ),
+        ]),
+        SizedBox(height: 22 * u),
+        TapFeedback.sticker(
+          onTap: () async {
+            await _data?.signOut();
+            if (!mounted) return;
+            setState(() => _signedInPhone = null);
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Signed out. Browsing as guest.'),
+                backgroundColor: _kInk,
+              ),
+            );
+          },
+          child: Container(
+            padding: EdgeInsets.symmetric(horizontal: 22 * u, vertical: 11 * u),
+            decoration: BoxDecoration(
+              color: _kWhite,
+              borderRadius: BorderRadius.circular(14 * u),
+              border: Border.all(color: _kInk, width: 1.8 * u),
+              boxShadow: <BoxShadow>[
+                BoxShadow(
+                  color: _kInk,
+                  offset: Offset(3 * u, 3 * u),
+                  blurRadius: 0,
+                ),
               ],
+            ),
+            child: Text(
+              'Sign out',
+              style: TextStyle(
+                fontFamily: 'Inter',
+                fontWeight: FontWeight.w800,
+                fontSize: 15 * u,
+                color: _kInk,
+              ),
             ),
           ),
         ),
       ],
+    );
+  }
+
+  Widget _statCard(
+    double u,
+    IconData icon,
+    String count,
+    String label, {
+    required VoidCallback onTap,
+  }) {
+    return TapFeedback.sticker(
+      onTap: onTap,
+      child: Container(
+        padding: EdgeInsets.all(14 * u),
+        decoration: BoxDecoration(
+          color: _kWhite,
+          borderRadius: BorderRadius.circular(16 * u),
+          border: Border.all(color: _kInk, width: 1.8 * u),
+          boxShadow: <BoxShadow>[
+            BoxShadow(
+              color: _kInk,
+              offset: Offset(3 * u, 3 * u),
+              blurRadius: 0,
+            ),
+          ],
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Icon(icon, size: 20 * u, color: _kInk),
+            SizedBox(height: 8 * u),
+            Text(
+              count,
+              style: TextStyle(
+                fontFamily: 'Inter',
+                fontWeight: FontWeight.w900,
+                fontSize: 26 * u,
+                color: _kInk,
+              ),
+            ),
+            SizedBox(height: 2 * u),
+            Text(
+              label,
+              style: TextStyle(
+                fontFamily: 'Inter',
+                fontWeight: FontWeight.w600,
+                fontSize: 13 * u,
+                color: _kMuted,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _sectionLabel(double u, String text) {
+    return Text(
+      text,
+      style: TextStyle(
+        fontFamily: 'IBMPlexMono',
+        fontWeight: FontWeight.w500,
+        fontSize: 12 * u,
+        letterSpacing: 1.6 * u,
+        color: _kMuted,
+      ),
+    );
+  }
+
+  Widget _menuCard(double u, List<Widget> rows) {
+    return Container(
+      decoration: BoxDecoration(
+        color: _kWhite,
+        borderRadius: BorderRadius.circular(18 * u),
+        border: Border.all(color: _kInk, width: 2 * u),
+        boxShadow: <BoxShadow>[
+          BoxShadow(color: _kInk, offset: Offset(3 * u, 3 * u), blurRadius: 0),
+        ],
+      ),
+      child: Column(
+        children: <Widget>[
+          for (int i = 0; i < rows.length; i++) ...<Widget>[
+            if (i > 0) const Divider(height: 1, color: Color(0xFFE7DCC2)),
+            rows[i],
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _profileRow(
+    double u,
+    IconData icon,
+    String title,
+    String? subtitle,
+    VoidCallback onTap,
+  ) {
+    return TapFeedback.link(
+      onTap: onTap,
+      child: Padding(
+        padding: EdgeInsets.all(14 * u),
+        child: Row(
+          children: <Widget>[
+            Container(
+              width: 48 * u,
+              height: 48 * u,
+              decoration: BoxDecoration(
+                color: _kTagBeige,
+                borderRadius: BorderRadius.circular(14 * u),
+              ),
+              alignment: Alignment.center,
+              child: Icon(icon, size: 22 * u, color: _kInk),
+            ),
+            SizedBox(width: 14 * u),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    title,
+                    style: TextStyle(
+                      fontFamily: 'Inter',
+                      fontWeight: FontWeight.w800,
+                      fontSize: 16 * u,
+                      color: _kInk,
+                    ),
+                  ),
+                  if (subtitle != null) ...<Widget>[
+                    SizedBox(height: 2 * u),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontFamily: 'Inter',
+                        fontWeight: FontWeight.w500,
+                        fontSize: 13 * u,
+                        color: _kMuted,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            Icon(Icons.chevron_right, size: 20 * u, color: _kMuted),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -2066,7 +3202,9 @@ class HomeOfferCard extends StatelessWidget {
               height: 84 * u,
               alignment: Alignment.center,
               decoration: BoxDecoration(
-                color: offer.tileColor,
+                color: offer.expired
+                    ? const Color(0xFFD9D9D2)
+                    : offer.tileColor,
                 borderRadius: BorderRadius.circular(12 * u),
                 border: Border.all(color: _kInk, width: 1.6 * u),
               ),
@@ -2081,7 +3219,9 @@ class HomeOfferCard extends StatelessWidget {
                       fontWeight: FontWeight.w900,
                       fontSize: 27 * u,
                       letterSpacing: -0.5 * u,
-                      color: offer.tileForeground,
+                      color: offer.expired
+                          ? const Color(0xFF8A8578)
+                          : offer.tileForeground,
                     ),
                   ),
                   Text(
@@ -2091,7 +3231,9 @@ class HomeOfferCard extends StatelessWidget {
                       fontWeight: FontWeight.w500,
                       fontSize: 10 * u,
                       letterSpacing: 1.2 * u,
-                      color: offer.tileForeground,
+                      color: offer.expired
+                          ? const Color(0xFF8A8578)
+                          : offer.tileForeground,
                     ),
                   ),
                 ],
@@ -2115,7 +3257,7 @@ class HomeOfferCard extends StatelessWidget {
                             fontWeight: FontWeight.w800,
                             fontSize: 16 * u,
                             height: 1.15,
-                            color: _kInk,
+                            color: offer.expired ? _kMuted : _kInk,
                           ),
                         ),
                       ),
@@ -2170,14 +3312,23 @@ class HomeOfferCard extends StatelessWidget {
                         icon: Icons.location_on_outlined,
                         label: _distanceLabel,
                       ),
-                      _Tag(
-                        u: u,
-                        bg: _kTagAmberBg,
-                        fg: _kAmberText,
-                        icon: Icons.schedule,
-                        label: offer.endsLabel,
-                        bold: true,
-                      ),
+                      if (offer.expired)
+                        _Tag(
+                          u: u,
+                          bg: const Color(0xFFFFE3E3),
+                          fg: const Color(0xFFD92D20),
+                          label: 'Expired',
+                          bold: true,
+                        )
+                      else
+                        _Tag(
+                          u: u,
+                          bg: _kTagAmberBg,
+                          fg: _kAmberText,
+                          icon: Icons.schedule,
+                          label: offer.endsLabel,
+                          bold: true,
+                        ),
                     ],
                   ),
                 ],
@@ -2195,7 +3346,7 @@ class _Tag extends StatelessWidget {
     required this.u,
     required this.bg,
     required this.fg,
-    required this.icon,
+    this.icon,
     required this.label,
     this.bold = false,
   });
@@ -2203,7 +3354,7 @@ class _Tag extends StatelessWidget {
   final double u;
   final Color bg;
   final Color fg;
-  final IconData icon;
+  final IconData? icon;
   final String label;
   final bool bold;
 
@@ -2218,8 +3369,10 @@ class _Tag extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          Icon(icon, size: 13 * u, color: fg),
-          SizedBox(width: 4 * u),
+          if (icon != null) ...<Widget>[
+            Icon(icon, size: 13 * u, color: fg),
+            SizedBox(width: 4 * u),
+          ],
           Text(
             label,
             style: TextStyle(

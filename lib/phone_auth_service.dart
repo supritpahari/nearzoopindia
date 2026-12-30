@@ -37,7 +37,7 @@ abstract class PhoneAuthService {
 /// FirebasePhoneAuthService backed by Firebase Authentication.
 class FirebasePhoneAuthService implements PhoneAuthService {
   FirebasePhoneAuthService([FirebaseAuth? auth])
-      : _auth = auth ?? FirebaseAuth.instance;
+    : _auth = auth ?? FirebaseAuth.instance;
 
   final FirebaseAuth _auth;
 
@@ -58,6 +58,16 @@ class FirebasePhoneAuthService implements PhoneAuthService {
         return 'No connection. Check your network and try again.';
       case 'operation-not-allowed':
         return 'Phone sign-in is not enabled for this app yet.';
+      case 'invalid-app-credential':
+      case 'missing-app-credential':
+      case 'app-credential-timeout':
+        // Web: Firebase rejected this origin/app (unauthorized domain,
+        // API-key referrer restriction, or reCAPTCHA config) before it
+        // would even send the SMS. On native this is the Play
+        // Integrity / app-verification check failing.
+        return 'Sign-in security check failed for this app. '
+            'On web, open the app on localhost (not 0.0.0.0 or a LAN IP) '
+            'and allow this domain in Firebase Authentication settings.';
       case 'user-disabled':
         return 'This account has been disabled.';
       case 'credential-already-in-use':
@@ -90,8 +100,12 @@ class FirebasePhoneAuthService implements PhoneAuthService {
           } on FirebaseAuthException catch (e) {
             onFailed(_map(e));
           } catch (_) {
-            onFailed(const PhoneAuthException(
-                'unknown', 'Could not sign you in. Please try again.'));
+            onFailed(
+              const PhoneAuthException(
+                'unknown',
+                'Could not sign you in. Please try again.',
+              ),
+            );
           }
         },
         verificationFailed: (FirebaseAuthException e) => onFailed(_map(e)),
@@ -114,7 +128,9 @@ class FirebasePhoneAuthService implements PhoneAuthService {
       final String uid = result.user?.uid ?? '';
       if (uid.isEmpty) {
         throw const PhoneAuthException(
-            'unknown', 'Could not sign you in. Please try again.');
+          'unknown',
+          'Could not sign you in. Please try again.',
+        );
       }
       return uid;
     } on FirebaseAuthException catch (e) {
@@ -122,7 +138,9 @@ class FirebasePhoneAuthService implements PhoneAuthService {
     }
   }
 
-  Future<UserCredential> _applyCredential(PhoneAuthCredential credential) async {
+  Future<UserCredential> _applyCredential(
+    PhoneAuthCredential credential,
+  ) async {
     final User? current = _auth.currentUser;
     if (current != null && current.isAnonymous) {
       try {

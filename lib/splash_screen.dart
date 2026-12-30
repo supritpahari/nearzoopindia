@@ -18,7 +18,7 @@ typedef LocationResolver = Future<LocationResult> Function();
 /// image is NOT reproduced):
 ///  - Full-bleed signal orange (#FF4B2B) edge-to-edge, behind the real
 ///    system bars (transparent bars, white icons).
-///  - Logo tile + "Near / Zoop" + "Offers in your para, right now." sit in
+///  - Logo tile + "Near / Zoop" + "Offers in your locality, right now." sit in
 ///    the middle band, left-aligned.
 ///  - Bottom status strip: a spinning arc that morphs into a tick, with
 ///    mono uppercase text:
@@ -104,8 +104,9 @@ class _SplashScreenState extends State<SplashScreen>
 
   String get _radiusLabel {
     final double km = widget.radiusKm;
-    final String value =
-        km % 1 == 0 ? km.toStringAsFixed(0) : km.toStringAsFixed(1);
+    final String value = km % 1 == 0
+        ? km.toStringAsFixed(0)
+        : km.toStringAsFixed(1);
     return '$value KM';
   }
 
@@ -154,9 +155,24 @@ class _SplashScreenState extends State<SplashScreen>
         _morphController.forward(from: 0);
         // Let the tick + "LOCATION FOUND" register before advancing.
         _advanceTimer?.cancel();
-        _advanceTimer = Timer(const Duration(milliseconds: 1000), () {
+        _advanceTimer = Timer(const Duration(milliseconds: 1000), () async {
           if (!mounted) return;
           final NavigatorState navigator = Navigator.of(context);
+          // Welcome screens show only once: returning users go straight
+          // to location selection (still carrying the fresh fix).
+          if (await hasSeenOnboarding()) {
+            if (!mounted) return;
+            navigator.pushReplacement(
+              MaterialPageRoute<void>(
+                builder: (_) => LocationSelectionScreen(
+                  initialFix: _fix,
+                  initialRadiusKm: widget.radiusKm,
+                ),
+              ),
+            );
+            return;
+          }
+          if (!mounted) return;
           navigator.pushReplacement(
             MaterialPageRoute<void>(
               builder: (_) => OnboardingScreen(
@@ -186,21 +202,18 @@ class _SplashScreenState extends State<SplashScreen>
           _blockedMessage = switch (result.status) {
             LocationStatus.serviceDisabled =>
               'LOCATION SERVICES OFF · TAP TO RETRY',
-            LocationStatus.insecureContext =>
-              'LOCATION NEEDS HTTPS ON WEB',
+            LocationStatus.insecureContext => 'LOCATION NEEDS HTTPS ON WEB',
             LocationStatus.blockedByBrowser =>
               'LOCATION BLOCKED BY BROWSER · ALLOW SITE ACCESS',
             LocationStatus.timedOut =>
               'LOCATION TAKING TOO LONG · TAP TO RETRY',
-            LocationStatus.failed =>
-              'LOCATION UNAVAILABLE · TAP TO RETRY',
+            LocationStatus.failed => 'LOCATION UNAVAILABLE · TAP TO RETRY',
             _ => 'LOCATION ACCESS NEEDED · TAP TO RETRY',
           };
           _status = _Status.blocked;
           _blockedAttempts++;
           if (_blockedAttempts >= _maxBlockedAttempts) {
-            _blockedMessage =
-                'TAP TO PICK YOUR AREA MANUALLY';
+            _blockedMessage = 'TAP TO PICK YOUR AREA MANUALLY';
           }
         });
         _spinnerController.stop();
@@ -214,8 +227,7 @@ class _SplashScreenState extends State<SplashScreen>
             ? 'FINDING YOUR LOCATION…'
             : 'RESTORING ${_place.toUpperCase()} · $_radiusLabel';
       case _Status.found:
-        final String place =
-            _place.isEmpty ? 'NEAR YOU' : _place.toUpperCase();
+        final String place = _place.isEmpty ? 'NEAR YOU' : _place.toUpperCase();
         return 'LOCATION FOUND: $place · $_radiusLabel';
       case _Status.blocked:
         return _blockedMessage;
@@ -303,7 +315,7 @@ class _SplashScreenState extends State<SplashScreen>
                             left: u(85),
                             top: u(1443),
                             child: Text(
-                              'Offers in your para, right now.',
+                              'Offers in your locality, right now.',
                               style: TextStyle(
                                 fontFamily: 'Inter',
                                 fontWeight: FontWeight.w700,
@@ -321,7 +333,11 @@ class _SplashScreenState extends State<SplashScreen>
                             top: u(2242),
                             width: u(1080),
                             height: u(130),
+                            // Clickable in the blocked state (retry /
+                            // manual pick), but with no press animation:
+                            // the strip must stay perfectly still.
                             child: TapFeedback.link(
+                              animate: false,
                               onTap: _status == _Status.blocked
                                   ? _onBlockedTap
                                   : null,
@@ -333,26 +349,58 @@ class _SplashScreenState extends State<SplashScreen>
                                     top: u(23),
                                     width: u(91.5),
                                     height: u(91.5),
-                                    child: AnimatedBuilder(
-                                      animation: Listenable.merge(<Listenable>[
-                                        _spinnerController,
-                                        _morphController,
-                                      ]),
-                                      builder: (context, child) {
-                                        return CustomPaint(
-                                          painter: _StatusIconPainter(
-                                            spin: 0.26 +
-                                                _spinnerController.value *
-                                                    2 *
-                                                    math.pi,
-                                            morph: _morphController.value,
+                                    // Errors: the frozen spinner fades
+                                    // and shrinks away (reversed smoothly
+                                    // on retry, when it fades back in
+                                    // already spinning).
+                                    child: AnimatedOpacity(
+                                      opacity: _status == _Status.blocked
+                                          ? 0.0
+                                          : 1.0,
+                                      duration: const Duration(
+                                        milliseconds: 250,
+                                      ),
+                                      curve: Curves.easeOut,
+                                      child: AnimatedScale(
+                                        scale: _status == _Status.blocked
+                                            ? 0.5
+                                            : 1.0,
+                                        duration: const Duration(
+                                          milliseconds: 250,
+                                        ),
+                                        curve: Curves.easeOut,
+                                        child: AnimatedBuilder(
+                                          animation: Listenable.merge(
+                                            <Listenable>[
+                                              _spinnerController,
+                                              _morphController,
+                                            ],
                                           ),
-                                        );
-                                      },
+                                          builder: (context, child) {
+                                            return CustomPaint(
+                                              painter: _StatusIconPainter(
+                                                spin:
+                                                    0.26 +
+                                                    _spinnerController.value *
+                                                        2 *
+                                                        math.pi,
+                                                morph: _morphController.value,
+                                              ),
+                                            );
+                                          },
+                                        ),
+                                      ),
                                     ),
                                   ),
-                                  Positioned(
-                                    left: u(136),
+                                  // Text slides left into the icon's
+                                  // place when blocked, and back right
+                                  // when retrying/restoring.
+                                  AnimatedPositioned(
+                                    duration: const Duration(milliseconds: 250),
+                                    curve: Curves.easeOutCubic,
+                                    left: _status == _Status.blocked
+                                        ? u(16)
+                                        : u(136),
                                     top: u(44),
                                     width: u(930),
                                     child: Text(

@@ -391,11 +391,17 @@ void showSignInSnack(BuildContext context, String message) {
 
 /// Sign-in screen — phone entry with the Google button held
 /// for a later iteration.
+///
+/// The [title] and [subtitle] are caller-supplied prompt copy, so the
+/// same screen can ask for sign-in in any context (claim a coupon,
+/// save offers, follow a shop, …) without code changes. Defaults keep
+/// the current coupon-claim wording.
 class SignInScreen extends StatefulWidget {
   const SignInScreen({
     super.key,
     this.phoneAuthService,
     this.onSignedIn,
+    this.title = 'Sign in to NearZoop',
     this.subtitle =
         'Sign in to claim this coupon so the shop can verify it\u2019s yours.',
   });
@@ -406,6 +412,10 @@ class SignInScreen extends StatefulWidget {
   /// Called with the signed-in phone number after OTP verification.
   final void Function(String phoneNumber)? onSignedIn;
 
+  /// Headline prompt, e.g. 'Sign in to save this offer'.
+  final String title;
+
+  /// Supporting line under the title explaining why sign-in is needed.
   final String subtitle;
 
   @override
@@ -543,7 +553,7 @@ class _SignInScreenState extends State<SignInScreen> {
               top: u(364),
               width: u(1043),
               child: Text(
-                'Sign in to NearZoop',
+                widget.title,
                 maxLines: 1,
                 style: TextStyle(
                   fontFamily: 'Inter',

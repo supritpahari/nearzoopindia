@@ -10,19 +10,19 @@ const List<Map<String, Object>> _nzGoogleStyle = <Map<String, Object>>[
   {
     'elementType': 'geometry',
     'stylers': [
-      {'color': '#ecdcba'}
+      {'color': '#ecdcba'},
     ],
   },
   {
     'elementType': 'labels.text.stroke',
     'stylers': [
-      {'color': '#fff8e6'}
+      {'color': '#fff8e6'},
     ],
   },
   {
     'elementType': 'labels.text.fill',
     'stylers': [
-      {'color': '#7c6b4d'}
+      {'color': '#7c6b4d'},
     ],
   },
   // Administrative borders: olive.
@@ -30,72 +30,84 @@ const List<Map<String, Object>> _nzGoogleStyle = <Map<String, Object>>[
     'featureType': 'administrative',
     'elementType': 'geometry.stroke',
     'stylers': [
-      {'color': '#b3a37e'}
+      {'color': '#b3a37e'},
     ],
   },
-  // Buildings: deeper tan, readable against the land.
+  // Buildings: clearly deeper tan fill with a darker outline than the
+  // surrounding land, so individual footprints read as structures
+  // instead of washing into the blocks (Google only draws footprints
+  // at higher zooms).
   {
     'featureType': 'landscape.man_made',
-    'elementType': 'geometry',
+    'elementType': 'geometry.fill',
     'stylers': [
-      {'color': '#e2cfa6'}
+      {'color': '#d9b78a'},
+    ],
+  },
+  {
+    'featureType': 'landscape.man_made',
+    'elementType': 'geometry.stroke',
+    'stylers': [
+      {'color': '#a9854f'},
     ],
   },
   {
     'featureType': 'landscape.natural',
     'elementType': 'geometry',
     'stylers': [
-      {'color': '#ecdcba'}
+      {'color': '#ecdcba'},
     ],
   },
   {
     'featureType': 'landscape.natural.landcover',
     'elementType': 'geometry',
     'stylers': [
-      {'color': '#ecdcba'}
+      {'color': '#ecdcba'},
     ],
   },
-  // Points of interest: soft tan parcels, parks green, names/icons on.
+  // Points of interest: soft tan parcels, parks green — but POI
+  // icons and labels are hidden so places aren't clickable and
+  // tapping the map never opens Google's place info window.
   {
     'featureType': 'poi',
     'elementType': 'geometry',
     'stylers': [
-      {'color': '#e4d2ac'}
+      {'color': '#e4d2ac'},
     ],
   },
   {
     'featureType': 'poi',
     'elementType': 'labels.icon',
     'stylers': [
-      {'visibility': 'on'}
+      {'visibility': 'off'},
     ],
   },
   {
     'featureType': 'poi.business',
     'elementType': 'labels.icon',
     'stylers': [
-      {'visibility': 'on'}
+      {'visibility': 'off'},
     ],
   },
   {
     'featureType': 'poi.park',
     'elementType': 'geometry',
     'stylers': [
-      {'color': '#d4eac2'}
+      {'color': '#d4eac2'},
     ],
   },
   {
     'featureType': 'poi.park',
     'elementType': 'labels.text.fill',
     'stylers': [
-      {'color': '#7c6b4d'}
+      {'visibility': 'off'},
     ],
   },
   {
     'featureType': 'poi.business',
     'elementType': 'labels.text.fill',
     'stylers': [
-      {'color': '#6b5b3e'}
+      {'visibility': 'off'},
     ],
   },
   // Roads: white fills with tan casings.
@@ -103,21 +115,21 @@ const List<Map<String, Object>> _nzGoogleStyle = <Map<String, Object>>[
     'featureType': 'road',
     'elementType': 'geometry.fill',
     'stylers': [
-      {'color': '#ffffff'}
+      {'color': '#ffffff'},
     ],
   },
   {
     'featureType': 'road',
     'elementType': 'geometry.stroke',
     'stylers': [
-      {'color': '#d9c49b'}
+      {'color': '#d9c49b'},
     ],
   },
   {
     'featureType': 'road',
     'elementType': 'labels.text.fill',
     'stylers': [
-      {'color': '#8a7a5b'}
+      {'color': '#8a7a5b'},
     ],
   },
   // Rail and transit: tan lines, no icons.
@@ -125,21 +137,21 @@ const List<Map<String, Object>> _nzGoogleStyle = <Map<String, Object>>[
     'featureType': 'transit',
     'elementType': 'geometry',
     'stylers': [
-      {'color': '#cdbd93'}
+      {'color': '#cdbd93'},
     ],
   },
   {
     'featureType': 'transit',
     'elementType': 'labels.icon',
     'stylers': [
-      {'visibility': 'off'}
+      {'visibility': 'off'},
     ],
   },
   {
     'featureType': 'transit.station',
     'elementType': 'labels.text.fill',
     'stylers': [
-      {'color': '#8a7a5b'}
+      {'color': '#8a7a5b'},
     ],
   },
   // Water: design blue.
@@ -147,14 +159,14 @@ const List<Map<String, Object>> _nzGoogleStyle = <Map<String, Object>>[
     'featureType': 'water',
     'elementType': 'geometry.fill',
     'stylers': [
-      {'color': '#a9d3ee'}
+      {'color': '#a9d3ee'},
     ],
   },
   {
     'featureType': 'water',
     'elementType': 'labels.text.fill',
     'stylers': [
-      {'color': '#4f7fa8'}
+      {'color': '#4f7fa8'},
     ],
   },
 ];

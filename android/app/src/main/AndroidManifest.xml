@@ -2,6 +2,10 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <!-- Lets offers stay fresh around the user even when the app is in
+         the background ("Allow all the time"). Requested incrementally
+         after foreground location is granted (see location_service). -->
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
     <application
         android:label="NearZoop"
         android:name="${applicationName}"

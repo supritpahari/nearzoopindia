@@ -27,7 +27,9 @@
 	<key>CFBundleVersion</key>
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>NearZoop uses your location while the app is open to show offers near you. It is never used in the background.</string>
+	<string>NearZoop uses your location to find offers near you, including while the app is in the background. You can change this in Settings anytime.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>NearZoop uses your location even when the app isn't open, so offers near you stay up to date. You can change this in Settings anytime.</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UIApplicationSceneManifest</key>

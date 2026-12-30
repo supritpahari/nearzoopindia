@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:js_interop';
 
+import 'package:http/http.dart' as http;
 import 'package:web/web.dart' as web;
 
 import '../location_service.dart';
@@ -42,10 +44,16 @@ Future<LocationResult> resolveWebLocation() async {
       geolocation,
     ).timeout(const Duration(seconds: 20));
     final web.GeolocationCoordinates coords = position.coords;
+    // Estimated place name via Nominatim (keyless, same source the web
+    // app's geocode.ts uses). Empty when unavailable — never raw
+    // coordinates, which callers would show as the "place name".
+    final String place = await _reverseGeocodeName(
+      coords.latitude,
+      coords.longitude,
+    );
     return LocationResult(
       LocationStatus.found,
-      '${coords.latitude.toStringAsFixed(3)}, '
-          '${coords.longitude.toStringAsFixed(3)}',
+      place,
       lat: coords.latitude,
       lng: coords.longitude,
     );
@@ -57,6 +65,55 @@ Future<LocationResult> resolveWebLocation() async {
     return const LocationResult(LocationStatus.failed, null);
   } catch (_) {
     return const LocationResult(LocationStatus.blockedByBrowser, null);
+  }
+}
+
+/// Most-specific locality name for a point from Nominatim's address
+/// details, or '' when unavailable/failed.
+Future<String> _reverseGeocodeName(double lat, double lng) async {
+  try {
+    final Uri uri = Uri.https(
+      'nominatim.openstreetmap.org',
+      '/reverse',
+      <String, String>{
+        'format': 'jsonv2',
+        'lat': lat.toStringAsFixed(6),
+        'lon': lng.toStringAsFixed(6),
+        'zoom': '18',
+        'addressdetails': '1',
+        'accept-language': 'en',
+      },
+    );
+    final http.Response res = await http
+        .get(
+          uri,
+          headers: <String, String>{
+            'User-Agent': 'NearZoopApp/1.0 (Flutter; NearZoop)',
+          },
+        )
+        .timeout(const Duration(seconds: 4));
+    if (res.statusCode != 200) return '';
+    final dynamic decoded = jsonDecode(res.body);
+    if (decoded is! Map<String, dynamic>) return '';
+    final dynamic address = decoded['address'];
+    if (address is! Map<String, dynamic>) return '';
+    for (final String key in <String>[
+      'neighbourhood',
+      'suburb',
+      'quarter',
+      'city_district',
+      'village',
+      'town',
+      'city',
+      'municipality',
+      'county',
+    ]) {
+      final dynamic value = address[key];
+      if (value is String && value.trim().isNotEmpty) return value.trim();
+    }
+    return '';
+  } catch (_) {
+    return '';
   }
 }
 

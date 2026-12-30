@@ -16,58 +16,14 @@ const Color _kTagBeige = Color(0xFFFFEFD2);
 const Color _kDivider = Color(0xFFE3D9C4);
 const Color _kClearBeige = Color(0xFFFFE3B3);
 
-/// Offers that exist only in the search catalogue for now (the design's
-/// second "saree" result). Merged with the offers handed in from Home;
-/// deduped by id so a real feed can supersede them later.
-const List<HomeOffer> _kSearchExtraOffers = <HomeOffer>[
-  HomeOffer(
-    id: 'search-lake-rd-hair-spa',
-    title: 'Saree draping + hair spa at ₹699',
-    shopName: 'Lake Rd Beauty Lounge',
-    category: 'Fashion',
-    tileLabel: '₹699',
-    tileSub: 'HAIR SPA',
-    tileColor: Color(0xFFFFC631),
-    tileForeground: Color(0xFF1B1A17),
-    distanceKm: 0.9,
-    endsLabel: 'Ends 30 Oct',
-    pinLabel: '₹699',
-    discount: 0,
-  ),
-];
-
-const List<String> _kDefaultRecents = <String>[
-  'saree',
-  'phuchka',
-  'mobile cover',
-  'Nolen Gur Sweets',
-];
-
-const List<String> _kPopular = <String>[
-  'Puja sarees',
-  'Rosogolla',
-  'Kathi roll',
-  'Smartphone',
-  'Hair spa',
-  'Atta',
-  'Screen repair',
-];
-
-/// (label, count) shown on the browse cards — the design's counts.
-const List<(String, int)> _kBrowseCategories = <(String, int)>[
-  ('Food', 14),
-  ('Mishti', 9),
-  ('Fashion', 11),
-  ('Groceries', 6),
-];
-
 /// Full-screen search — "5 _ Search _ recent_" / "5 _ Search _ results_".
 ///
 /// Idle state: scope line, recent searches (per-item delete + Clear all),
 /// popular-nearby chips and browse-category cards. Typing switches to the
-/// results state: SHOPS and OFFERS sections, filtered live over [offers]
-/// (plus [_kSearchExtraOffers]), honoring the radius scope unless the user
-/// taps "Search all of Kolkata".
+/// results state: SHOPS and OFFERS sections, filtered live over [offers],
+/// honoring the radius scope unless the user taps "Search everywhere".
+/// Popular terms and browse counts are derived from those same real
+/// offers; recents are only the user's own stored searches.
 ///
 /// Tapping an offer pops it back to the caller as the route result.
 /// Bookmark toggles update the local copy and call [onToggleSave] so Home's
@@ -78,7 +34,7 @@ const List<(String, int)> _kBrowseCategories = <(String, int)>[
 class SearchScreen extends StatefulWidget {
   const SearchScreen({
     super.key,
-    this.locality = 'Gariahat',
+    this.locality = '',
     this.radiusKm = 2,
     required this.offers,
     this.savedIds,
@@ -116,21 +72,23 @@ class _ShopHit {
 class _SearchScreenState extends State<SearchScreen> {
   final TextEditingController _controller = TextEditingController();
   String _query = '';
-  bool _allKolkata = false;
+  bool _allAreas = false;
   late List<String> _recents;
   late final Set<String> _savedIds;
 
   @override
   void initState() {
     super.initState();
-    _recents = List<String>.from(_kDefaultRecents);
+    // No seeded history: recents are only what this user actually
+    // searched (loaded from SharedPreferences below).
+    _recents = <String>[];
     _loadRecents();
     _savedIds = widget.savedIds != null
         ? Set<String>.from(widget.savedIds!)
         : widget.offers
-            .where((HomeOffer o) => o.saved)
-            .map((HomeOffer o) => o.id)
-            .toSet();
+              .where((HomeOffer o) => o.saved)
+              .map((HomeOffer o) => o.id)
+              .toSet();
   }
 
   @override
@@ -139,9 +97,9 @@ class _SearchScreenState extends State<SearchScreen> {
     super.dispose();
   }
 
-  /// Recent searches persist on-device (first launch falls back to the
-  /// design's defaults). Keyed by uid when known so a later sign-in keeps
-  /// its own history; the anonymous id is stable per install anyway.
+  /// Recent searches persist on-device. Keyed by uid when known so a
+  /// later sign-in keeps its own history; the anonymous id is stable
+  /// per install anyway.
   static const String _kRecentsKey = 'nz.searchRecents';
 
   Future<void> _loadRecents() async {
@@ -155,37 +113,71 @@ class _SearchScreenState extends State<SearchScreen> {
             .whereType<String>()
             .where((String s) => s.trim().isNotEmpty)
             .toList();
-        if (loaded.isNotEmpty) setState(() => _recents = loaded);
+        setState(() => _recents = loaded);
       }
     } catch (_) {
-      // Keep the defaults.
+      // No stored history — section stays hidden.
     }
   }
 
   void _persistRecents() {
-    SharedPreferences.getInstance().then((SharedPreferences prefs) {
-      prefs.setString(_kRecentsKey, jsonEncode(_recents));
-    }).catchError((Object _) {});
+    SharedPreferences.getInstance()
+        .then((SharedPreferences prefs) {
+          prefs.setString(_kRecentsKey, jsonEncode(_recents));
+        })
+        .catchError((Object _) {});
   }
 
   String get _radiusLabel {
     final double km = widget.radiusKm;
-    final String v = km % 1 == 0 ? km.toStringAsFixed(0) : km.toStringAsFixed(1);
+    final String v = km % 1 == 0
+        ? km.toStringAsFixed(0)
+        : km.toStringAsFixed(1);
     return '$v km';
   }
 
-  List<HomeOffer> get _catalogue {
-    final Set<String> seen =
-        widget.offers.map((HomeOffer o) => o.id).toSet();
-    return <HomeOffer>[
-      ...widget.offers,
-      for (final HomeOffer o in _kSearchExtraOffers)
-        if (!seen.contains(o.id)) o,
-    ];
+  /// Real offers only — nothing is injected into search results.
+  List<HomeOffer> get _catalogue => widget.offers;
+
+  /// Popular searches derived from the live catalogue: shop names of
+  /// in-scope active offers, most offers first (then nearest).
+  List<String> get _popularTerms {
+    final Map<String, int> counts = <String, int>{};
+    final Map<String, double> nearest = <String, double>{};
+    for (final HomeOffer o in _catalogue) {
+      if (o.expired || !_inScope(o)) continue;
+      counts[o.shopName] = (counts[o.shopName] ?? 0) + 1;
+      final double? prev = nearest[o.shopName];
+      if (prev == null || o.distanceKm < prev) {
+        nearest[o.shopName] = o.distanceKm;
+      }
+    }
+    final List<String> terms = counts.keys.toList()
+      ..sort((a, b) {
+        final int byCount = counts[b]!.compareTo(counts[a]!);
+        if (byCount != 0) return byCount;
+        final int byDistance = nearest[a]!.compareTo(nearest[b]!);
+        return byDistance != 0 ? byDistance : a.compareTo(b);
+      });
+    return terms.take(7).toList();
   }
 
-  bool _inScope(HomeOffer o) =>
-      _allKolkata || o.distanceKm <= widget.radiusKm;
+  /// Browse-category counts computed from in-scope active offers.
+  List<(String, int)> get _browseCategories {
+    final Map<String, int> counts = <String, int>{};
+    for (final HomeOffer o in _catalogue) {
+      if (o.expired || !_inScope(o)) continue;
+      counts[o.category] = (counts[o.category] ?? 0) + 1;
+    }
+    final List<MapEntry<String, int>> entries = counts.entries.toList()
+      ..sort((a, b) {
+        final int byCount = b.value.compareTo(a.value);
+        return byCount != 0 ? byCount : a.key.compareTo(b.key);
+      });
+    return entries.map((e) => (e.key, e.value)).toList();
+  }
+
+  bool _inScope(HomeOffer o) => _allAreas || o.distanceKm <= widget.radiusKm;
 
   bool _offerMatches(HomeOffer o, String q) =>
       o.title.toLowerCase().contains(q) ||
@@ -204,7 +196,8 @@ class _SearchScreenState extends State<SearchScreen> {
     final Map<String, _ShopHit> byName = <String, _ShopHit>{};
     for (final HomeOffer o in _catalogue) {
       if (!_inScope(o)) continue;
-      final bool shopHit = o.shopName.toLowerCase().contains(q) ||
+      final bool shopHit =
+          o.shopName.toLowerCase().contains(q) ||
           o.category.toLowerCase().contains(q);
       if (!shopHit) continue;
       final int active = _catalogue
@@ -303,9 +296,7 @@ class _SearchScreenState extends State<SearchScreen> {
                 child: _scopeLine(u),
               ),
               SizedBox(height: 6 * u),
-              Expanded(
-                child: searching ? _results(u) : _idle(u),
-              ),
+              Expanded(child: searching ? _results(u) : _idle(u)),
             ],
           ),
         ),
@@ -332,8 +323,11 @@ class _SearchScreenState extends State<SearchScreen> {
             ),
           ],
         ),
-        child: Icon(Icons.arrow_back_ios_new_rounded,
-            size: 18 * u, color: _kInk),
+        child: Icon(
+          Icons.arrow_back_ios_new_rounded,
+          size: 18 * u,
+          color: _kInk,
+        ),
       ),
     );
   }
@@ -348,11 +342,7 @@ class _SearchScreenState extends State<SearchScreen> {
         borderRadius: BorderRadius.circular(14 * u),
         border: Border.all(color: _kInk, width: 1.8 * u),
         boxShadow: <BoxShadow>[
-          BoxShadow(
-            color: _kInk,
-            offset: Offset(3 * u, 3 * u),
-            blurRadius: 0,
-          ),
+          BoxShadow(color: _kInk, offset: Offset(3 * u, 3 * u), blurRadius: 0),
         ],
       ),
       child: Row(
@@ -437,20 +427,22 @@ class _SearchScreenState extends State<SearchScreen> {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: <Widget>[
               Text('Searching ', style: base),
-              if (!_allKolkata) ...<Widget>[
+              if (!_allAreas) ...<Widget>[
                 Text('within ', style: base),
                 Text(_radiusLabel, style: strong),
-                Text(' of ${widget.locality} · ', style: base),
+                if (widget.locality.isNotEmpty)
+                  Text(' of ${widget.locality}', style: base),
+                Text(' · ', style: base),
                 TapFeedback.link(
-                  onTap: () => setState(() => _allKolkata = true),
-                  child: Text('Search all of Kolkata', style: link),
+                  onTap: () => setState(() => _allAreas = true),
+                  child: Text('Search everywhere', style: link),
                 ),
               ] else ...<Widget>[
-                Text('all of Kolkata · ', style: base),
+                Text('all areas · ', style: base),
                 TapFeedback.link(
-                  onTap: () => setState(() => _allKolkata = false),
+                  onTap: () => setState(() => _allAreas = false),
                   child: Text(
-                    'Within $_radiusLabel of ${widget.locality}',
+                    'Within $_radiusLabel${widget.locality.isEmpty ? '' : ' of ${widget.locality}'}',
                     style: link,
                   ),
                 ),
@@ -463,12 +455,12 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   TextStyle _sectionLabel(double u) => TextStyle(
-        fontFamily: 'IBMPlexMono',
-        fontWeight: FontWeight.w500,
-        fontSize: 12 * u,
-        letterSpacing: 1.6 * u,
-        color: _kMuted,
-      );
+    fontFamily: 'IBMPlexMono',
+    fontWeight: FontWeight.w500,
+    fontSize: 12 * u,
+    letterSpacing: 1.6 * u,
+    color: _kMuted,
+  );
 
   // ---------------------------------------------------------------- idle --
 
@@ -506,30 +498,34 @@ class _SearchScreenState extends State<SearchScreen> {
           ],
           SizedBox(height: 22 * u),
         ],
-        Text('POPULAR NEARBY THIS WEEK', style: _sectionLabel(u)),
-        SizedBox(height: 12 * u),
-        Wrap(
-          spacing: 12 * u,
-          runSpacing: 10 * u,
-          children: <Widget>[
-            for (final String term in _kPopular) _popularChip(u, term),
-          ],
-        ),
-        SizedBox(height: 24 * u),
-        Text('BROWSE CATEGORIES', style: _sectionLabel(u)),
-        SizedBox(height: 12 * u),
-        GridView.count(
-          crossAxisCount: 2,
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          crossAxisSpacing: 10 * u,
-          mainAxisSpacing: 10 * u,
-          childAspectRatio: 4.15,
-          children: <Widget>[
-            for (final (String label, int count) in _kBrowseCategories)
-              _categoryCard(u, label, count),
-          ],
-        ),
+        if (_popularTerms.isNotEmpty) ...<Widget>[
+          Text('POPULAR NEARBY THIS WEEK', style: _sectionLabel(u)),
+          SizedBox(height: 12 * u),
+          Wrap(
+            spacing: 12 * u,
+            runSpacing: 10 * u,
+            children: <Widget>[
+              for (final String term in _popularTerms) _popularChip(u, term),
+            ],
+          ),
+          SizedBox(height: 24 * u),
+        ],
+        if (_browseCategories.isNotEmpty) ...<Widget>[
+          Text('BROWSE CATEGORIES', style: _sectionLabel(u)),
+          SizedBox(height: 12 * u),
+          GridView.count(
+            crossAxisCount: 2,
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            crossAxisSpacing: 10 * u,
+            mainAxisSpacing: 10 * u,
+            childAspectRatio: 4.15,
+            children: <Widget>[
+              for (final (String label, int count) in _browseCategories)
+                _categoryCard(u, label, count),
+            ],
+          ),
+        ],
       ],
     );
   }
@@ -678,9 +674,9 @@ class _SearchScreenState extends State<SearchScreen> {
               ),
               SizedBox(height: 6 * u),
               Text(
-                _allKolkata
+                _allAreas
                     ? 'Try a different spelling, or clear the search.'
-                    : 'Try “Search all of Kolkata” above, or a different spelling.',
+                    : 'Try “Search everywhere” above, or a different spelling.',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   fontFamily: 'Inter',

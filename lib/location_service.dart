@@ -4,7 +4,8 @@ import 'package:flutter/foundation.dart';
 import 'package:geocoding/geocoding.dart';
 import 'package:geolocator/geolocator.dart';
 
-import 'src/location_web_stub.dart' if (dart.library.html) 'src/location_web_impl.dart';
+import 'src/location_web_stub.dart'
+    if (dart.library.html) 'src/location_web_impl.dart';
 
 enum LocationStatus {
   found,
@@ -45,6 +46,19 @@ Future<LocationResult> resolveCurrentLocation() async {
     return const LocationResult(LocationStatus.permissionDenied, null);
   }
 
+  // Foreground access is granted. Ask once to escalate to "always"
+  // (background) access so offers can stay fresh even when the app
+  // isn't open — the OS decides the prompt (Android 11+ sends the
+  // user to Settings; iOS shows the Always upgrade prompt). The
+  // result is ignored: a while-in-use grant is enough to proceed.
+  if (permission == LocationPermission.whileInUse) {
+    try {
+      await Geolocator.requestPermission();
+    } catch (_) {
+      // Desktop/unsupported platforms: foreground fix below still works.
+    }
+  }
+
   try {
     final Position position = await Geolocator.getCurrentPosition(
       locationSettings: const LocationSettings(
@@ -66,29 +80,30 @@ Future<LocationResult> resolveCurrentLocation() async {
   }
 }
 
+/// Best estimated place name for a fix (most specific first). Returns
+/// '' when reverse geocoding has no name — callers keep their previous
+/// locality label instead of ever showing raw coordinates in the UI.
 Future<String> _describePlace(Position position) async {
   try {
     final List<Placemark> placemarks = await Geocoding()
         .placemarkFromCoordinates(position.latitude, position.longitude);
     for (final Placemark mark in placemarks) {
       final String? name = _firstNonEmpty(<String?>[
-        mark.locality,
         mark.subLocality,
+        mark.locality,
         mark.subAdministrativeArea,
         mark.administrativeArea,
+        mark.thoroughfare,
+        mark.street,
         mark.name,
       ]);
       if (name != null) return name;
     }
   } catch (_) {
-    // Fall back to coordinates when reverse geocoding isn't available.
+    // No place name available — empty is handled by callers.
   }
-  return _formatCoordinates(position);
+  return '';
 }
-
-String _formatCoordinates(Position position) =>
-    '${position.latitude.toStringAsFixed(3)}, '
-    '${position.longitude.toStringAsFixed(3)}';
 
 String? _firstNonEmpty(List<String?> values) {
   for (final String? value in values) {

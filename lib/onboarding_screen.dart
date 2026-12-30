@@ -1,12 +1,37 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'widgets/tap_feedback.dart';
 
 import 'location_selection_screen.dart';
+
+/// Persisted flag: true once the welcome (onboarding) screens have been
+/// shown. Splash checks it and skips onboarding on later launches.
+const String kOnboardingSeenKey = 'nz.onboarding_seen';
+
+Future<bool> hasSeenOnboarding() async {
+  try {
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(kOnboardingSeenKey) ?? false;
+  } catch (_) {
+    return false;
+  }
+}
+
+Future<void> markOnboardingSeen() async {
+  try {
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(kOnboardingSeenKey, true);
+  } catch (_) {
+    // No persistence available (e.g. tests without the plugin) — the
+    // onboarding screens simply show again next launch.
+  }
+}
 
 /// Three-page onboarding pager shown after the splash screen resolves location.
 class OnboardingScreen extends StatefulWidget {
@@ -47,8 +72,9 @@ class _OnboardingPage {
 const List<_OnboardingPage> _pages = <_OnboardingPage>[
   _OnboardingPage(
     art: 'assets/images/onboarding_1.png',
-    headline: 'Deals\non your\npara.',
-    body: 'Live offers from shops around you — phuchka\n'
+    headline: 'Deals\non your\nlocality.',
+    body:
+        'Live offers from shops around you — phuchka\n'
         'stalls, saree ghars, mobile shops — updated by\n'
         'the shops themselves.',
     cta: 'Next',
@@ -56,15 +82,17 @@ const List<_OnboardingPage> _pages = <_OnboardingPage>[
   _OnboardingPage(
     art: 'assets/images/onboarding_2.png',
     headline: 'Closer\nmeans\nbetter.',
-    body: 'Share your location while using the app to see\n'
-        'what’s nearest. Prefer not to? Pick a locality by\n'
-        'hand — everything still works.',
+    body:
+        'Share your location anytime, even when the\n'
+        'app is closed, to see what’s nearest. Prefer\n'
+        'not to? Pick a locality by hand — it still works.',
     cta: 'Next',
   ),
   _OnboardingPage(
     art: 'assets/images/onboarding_3.png',
     headline: 'Walk in.\nShow.\nSave.',
-    body: 'Each offer says exactly how to redeem it: show\n'
+    body:
+        'Each offer says exactly how to redeem it: show\n'
         'the screen, mention a code, or claim a coupon.\n'
         'The shop’s terms always apply.',
     cta: 'Find offers',
@@ -83,14 +111,19 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   static const double _designWidth = 1188;
   static const double _designHeight = 2436;
 
-  late final PageController _controller =
-      PageController(initialPage: widget.initialPage);
+  late final PageController _controller = PageController(
+    initialPage: widget.initialPage,
+  );
   late int _index;
 
   @override
   void initState() {
     super.initState();
     _index = widget.initialPage;
+    // Shown once = seen forever: record it as soon as the welcome
+    // screens appear, so later launches skip straight past them
+    // (even if the app was killed mid-onboarding).
+    unawaited(markOnboardingSeen());
   }
 
   @override
@@ -103,6 +136,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   /// it is absent (e.g. the screen is shown standalone) we still advance to
   /// location selection instead of dead-ending the flow.
   void _finish() {
+    unawaited(markOnboardingSeen());
     if (widget.onFinish != null) {
       widget.onFinish!.call();
       return;
@@ -284,36 +318,33 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                           height: u(27),
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
-                            children: List<Widget>.generate(
-                              _pages.length,
-                              (int i) {
-                                final bool active = i == _index;
-                                return Padding(
-                                  padding: EdgeInsets.only(right: u(21)),
-                                  child: TapFeedback.pill(
-                                    onTap: () => _controller.animateToPage(
-                                      i,
-                                      duration:
-                                          const Duration(milliseconds: 280),
-                                      curve: Curves.easeOut,
-                                    ),
-                                    child: AnimatedContainer(
-                                      duration:
-                                          const Duration(milliseconds: 220),
-                                      curve: Curves.easeOut,
-                                      width: active ? u(81) : u(22),
-                                      height: active ? u(24) : u(22),
-                                      decoration: BoxDecoration(
-                                        color: active ? kInk : kDot,
-                                        borderRadius: BorderRadius.circular(
-                                          active ? u(12) : u(11),
-                                        ),
+                            children: List<Widget>.generate(_pages.length, (
+                              int i,
+                            ) {
+                              final bool active = i == _index;
+                              return Padding(
+                                padding: EdgeInsets.only(right: u(21)),
+                                child: TapFeedback.pill(
+                                  onTap: () => _controller.animateToPage(
+                                    i,
+                                    duration: const Duration(milliseconds: 280),
+                                    curve: Curves.easeOut,
+                                  ),
+                                  child: AnimatedContainer(
+                                    duration: const Duration(milliseconds: 220),
+                                    curve: Curves.easeOut,
+                                    width: active ? u(81) : u(22),
+                                    height: active ? u(24) : u(22),
+                                    decoration: BoxDecoration(
+                                      color: active ? kInk : kDot,
+                                      borderRadius: BorderRadius.circular(
+                                        active ? u(12) : u(11),
                                       ),
                                     ),
                                   ),
-                                );
-                              },
-                            ),
+                                ),
+                              );
+                            }),
                           ),
                         ),
 
@@ -344,8 +375,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                                 child: Container(
                                   decoration: BoxDecoration(
                                     color: kOrange,
-                                    borderRadius:
-                                        BorderRadius.circular(u(40)),
+                                    borderRadius: BorderRadius.circular(u(40)),
                                   ),
                                   alignment: Alignment.center,
                                   child: _index == _pages.length - 1

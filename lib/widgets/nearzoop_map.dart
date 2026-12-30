@@ -10,6 +10,13 @@ import '../src/google_map_style.dart';
 import '../src/maps_web_stub.dart'
     if (dart.library.js_interop) '../src/maps_web_impl.dart';
 
+/// The camera auto-zooms to fit the radius circle (on load, on a new
+/// fix, and debounced while the radius slider moves), so the circle is
+/// always fully in frame. The circle itself is a native Google
+/// [Circle] in real metres, so it stays geographically true against
+/// the streets at whatever zoom the fit chooses: e.g. at 0.5 km the
+/// map zooms in and the ring spans a real 1 km across.
+
 /// A Google Map with the NearZoop overlays, mirroring the website's
 /// Google engine (`GoogleCustomerMap.tsx`): the NearZoop styled-maps
 /// palette (tan land, white roads, green parks, blue water), the red
@@ -47,8 +54,17 @@ class NearZoopMap extends StatefulWidget {
 class _NearZoopMapState extends State<NearZoopMap> {
   GoogleMapController? _mapController;
   BitmapDescriptor? _dotIcon;
+
+  /// Initial zoom guess for the current radius/width, recomputed in
+  /// build; refined by the fit-to-circle animation on map creation.
+  double _zoom = 15;
+  Timer? _fitTimer;
   // On web the Maps JS API must load before the platform view is built.
+  // If it cannot load (no GOOGLE_MAPS_API_KEY define, offline, bad key)
+  // we show a placeholder instead of building a GoogleMap, which would
+  // crash accessing the undefined `google.maps` JS global.
   bool _webReady = !kIsWeb;
+  bool _webFailed = false;
 
   static const LatLng _fallbackCenter = LatLng(22.5186, 88.3655);
   static const CircleId _radiusCircleId = CircleId('nz-cust-radius');
@@ -59,8 +75,12 @@ class _NearZoopMapState extends State<NearZoopMap> {
     super.initState();
     _loadDotIcon();
     if (kIsWeb) {
-      ensureMapsApiLoaded().then((_) {
-        if (mounted) setState(() => _webReady = true);
+      ensureMapsApiLoaded().then((bool ok) {
+        if (!mounted) return;
+        setState(() {
+          _webReady = ok;
+          _webFailed = !ok;
+        });
       });
     }
   }
@@ -82,8 +102,7 @@ class _NearZoopMapState extends State<NearZoopMap> {
     canvas.drawCircle(
       const Offset(size / 2, size / 2),
       size / 2,
-      Paint()
-        ..color = const Color(0xFF3B7FF0).withValues(alpha: 0.22),
+      Paint()..color = const Color(0xFF3B7FF0).withValues(alpha: 0.22),
     );
     canvas.drawCircle(
       const Offset(size / 2, size / 2),
@@ -115,37 +134,76 @@ class _NearZoopMapState extends State<NearZoopMap> {
         ..strokeWidth = 5,
     );
     final ui.Image image = await recorder.endRecording().toImage(68, 68);
-    final ByteData? bytes =
-        await image.toByteData(format: ui.ImageByteFormat.png);
-    return BitmapDescriptor.bytes(bytes!.buffer.asUint8List());
+    final ByteData? bytes = await image.toByteData(
+      format: ui.ImageByteFormat.png,
+    );
+    // Drawn at 2x (68px) for crispness, rendered at 34 logical px
+    // (the web engine's HTML pin size) — otherwise the dot renders
+    // at twice its intended size, especially on web.
+    return BitmapDescriptor.bytes(
+      bytes!.buffer.asUint8List(),
+      width: 34,
+      height: 34,
+    );
+  }
+
+  /// Centre the radius circle is drawn around.
+  LatLng get _effectiveCenter => widget.fix ?? widget.center ?? _fallbackCenter;
+
+  /// Zoom at which a [diameterKm] span fills 85% of [widthPx] at
+  /// [latitude] — the starting guess the fit-to-circle animation refines.
+  static double _zoomForSpan(
+    double widthPx,
+    double latitude,
+    double diameterKm,
+  ) {
+    if (widthPx <= 0) return 15;
+    final double metersPerPixel = diameterKm * 1000 / (widthPx * 0.85);
+    final double equatorial = 156543.03392 * math.cos(latitude * math.pi / 180);
+    final double zoom = math.log(equatorial / metersPerPixel) / math.ln2;
+    return zoom.clamp(2, 21);
+  }
+
+  @override
+  void dispose() {
+    _fitTimer?.cancel();
+    super.dispose();
   }
 
   void _onMapCreated(GoogleMapController controller) {
     _mapController = controller;
-    if (widget.fix != null) _fitToFix();
+    // Auto-zoom: fit the full radius circle in frame.
+    _fitToCircle();
   }
 
   @override
   void didUpdateWidget(NearZoopMap oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.fix != widget.fix && widget.fix != null) {
-      _fitToFix();
+      _fitTimer?.cancel();
+      _fitToCircle();
+    } else if (oldWidget.radiusKm != widget.radiusKm) {
+      // Auto-zoom as the radius changes: debounce while the slider
+      // moves, then fit once it settles.
+      _fitTimer?.cancel();
+      _fitTimer = Timer(const Duration(milliseconds: 120), _fitToCircle);
     }
   }
 
-  void _fitToFix() {
+  void _fitToCircle() {
     final GoogleMapController? controller = _mapController;
-    final LatLng? fix = widget.fix;
-    if (controller == null || fix == null) return;
+    if (controller == null) return;
+    final LatLng center = _effectiveCenter;
     final double dLat = widget.radiusKm / 111.32;
-    final double dLng = widget.radiusKm /
-        (111.32 * math.max(math.cos(fix.latitude * math.pi / 180), 0.01));
+    final double dLng =
+        widget.radiusKm /
+        (111.32 * math.max(math.cos(center.latitude * math.pi / 180), 0.01));
     final LatLngBounds bounds = LatLngBounds(
-      southwest: LatLng(fix.latitude - dLat, fix.longitude - dLng),
-      northeast: LatLng(fix.latitude + dLat, fix.longitude + dLng),
+      southwest: LatLng(center.latitude - dLat, center.longitude - dLng),
+      northeast: LatLng(center.latitude + dLat, center.longitude + dLng),
     );
     unawaited(
-      controller.animateCamera(CameraUpdate.newLatLngBounds(bounds, 64)),
+      controller.animateCamera(CameraUpdate.newLatLngBounds(bounds, 32)),
     );
   }
 
@@ -153,8 +211,38 @@ class _NearZoopMapState extends State<NearZoopMap> {
   Widget build(BuildContext context) {
     // Open on the user's fix when we have one, so the map is already
     // at the real location before the overlays finish loading.
-    final LatLng target = widget.fix ?? widget.center ?? _fallbackCenter;
-    final LatLng circleCenter = widget.fix ?? _fallbackCenter;
+    final LatLng target = _effectiveCenter;
+    final LatLng circleCenter = _effectiveCenter;
+    // Starting zoom for this radius/width; the fit-to-circle
+    // animation in onMapCreated refines it to the exact bounds.
+    _zoom = _zoomForSpan(
+      MediaQuery.sizeOf(context).width,
+      target.latitude,
+      widget.radiusKm * 2,
+    );
+    if (_webFailed) {
+      return const ColoredBox(
+        color: Color(0xFFECDCBA),
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Icon(Icons.map_outlined, size: 40, color: Color(0xFF6A6152)),
+              SizedBox(height: 8),
+              Text(
+                'Map unavailable',
+                style: TextStyle(
+                  fontFamily: 'Inter',
+                  fontWeight: FontWeight.w600,
+                  fontSize: 14,
+                  color: Color(0xFF6A6152),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     if (!_webReady) {
       return const ColoredBox(color: Color(0xFFECDCBA));
     }
@@ -163,17 +251,27 @@ class _NearZoopMapState extends State<NearZoopMap> {
         // Tan backdrop while the map tiles load (the style's land color).
         const ColoredBox(color: Color(0xFFECDCBA)),
         GoogleMap(
-          initialCameraPosition: CameraPosition(target: target, zoom: 12.5),
+          initialCameraPosition: CameraPosition(target: target, zoom: _zoom),
           style: nzGoogleMapStyleJson,
           onMapCreated: _onMapCreated,
-          // No Google UI chrome (logo stays — Maps terms require it).
+          // No Google UI chrome at all: no compass, zoom controls,
+          // toolbar, Street View, fullscreen or my-location button,
+          // and (when not interactive) no gestures either. The small
+          // "Google" logo/attribution is rendered by the SDK itself
+          // and cannot be removed — Google Maps terms require it.
           myLocationEnabled: false,
           myLocationButtonEnabled: false,
+          // 3D building footprints (styled in google_map_style.dart).
+          buildingsEnabled: true,
           zoomControlsEnabled: false,
           mapToolbarEnabled: false,
           streetViewControlEnabled: false,
           fullscreenControlEnabled: false,
-          compassEnabled: widget.interactive,
+          // No compass and no web camera/move control on any screen —
+          // the designs' only map chrome is our own round buttons.
+          // (Gestures are separate: they still follow `interactive`.)
+          compassEnabled: false,
+          webCameraControlEnabled: false,
           scrollGesturesEnabled: widget.interactive,
           zoomGesturesEnabled: widget.interactive,
           rotateGesturesEnabled: widget.interactive,

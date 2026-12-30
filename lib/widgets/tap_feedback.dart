@@ -8,6 +8,10 @@ import 'package:material_ui/material_ui.dart';
 /// On touch down the target sinks slightly into its hard ink shadow and scales
 /// down; on release it springs back. Light haptic impact accompanies the press
 /// where supported. Respects [MediaQueryData.disableAnimations].
+///
+/// Set [animate] to false for elements that must stay clickable but show
+/// no press movement at all (e.g. the splash status strip): the tap
+/// still fires, with no sink, scale, or haptic.
 class TapFeedback extends StatefulWidget {
   const TapFeedback({
     super.key,
@@ -19,6 +23,7 @@ class TapFeedback extends StatefulWidget {
     this.alignment = Alignment.center,
     this.behavior = HitTestBehavior.opaque,
     this.haptic = true,
+    this.animate = true,
   });
 
   /// Sticker cards: sink down-right into their hard offset shadow.
@@ -29,9 +34,10 @@ class TapFeedback extends StatefulWidget {
     this.alignment = Alignment.center,
     this.behavior = HitTestBehavior.opaque,
     this.haptic = true,
-  })  : pressScale = 0.965,
-        sinkX = 2,
-        sinkY = 2;
+    this.animate = true,
+  }) : pressScale = 0.965,
+       sinkX = 2,
+       sinkY = 2;
 
   /// Text links: a lighter press with a 1dp sink.
   const TapFeedback.link({
@@ -41,9 +47,10 @@ class TapFeedback extends StatefulWidget {
     this.alignment = Alignment.center,
     this.behavior = HitTestBehavior.opaque,
     this.haptic = true,
-  })  : pressScale = 0.97,
-        sinkX = 0,
-        sinkY = 1;
+    this.animate = true,
+  }) : pressScale = 0.97,
+       sinkX = 0,
+       sinkY = 1;
 
   /// Small pills / dots: a quick pop without shifting position.
   const TapFeedback.pill({
@@ -53,9 +60,10 @@ class TapFeedback extends StatefulWidget {
     this.alignment = Alignment.center,
     this.behavior = HitTestBehavior.opaque,
     this.haptic = true,
-  })  : pressScale = 0.86,
-        sinkX = 0,
-        sinkY = 0;
+    this.animate = true,
+  }) : pressScale = 0.86,
+       sinkX = 0,
+       sinkY = 0;
 
   final Widget child;
   final VoidCallback? onTap;
@@ -65,6 +73,10 @@ class TapFeedback extends StatefulWidget {
   final AlignmentGeometry alignment;
   final HitTestBehavior behavior;
   final bool haptic;
+
+  /// Whether a press animates (sink/scale + haptic). When false the
+  /// tap still fires [onTap] but nothing moves and nothing buzzes.
+  final bool animate;
 
   @override
   State<TapFeedback> createState() => _TapFeedbackState();
@@ -101,6 +113,16 @@ class _TapFeedbackState extends State<TapFeedback>
 
   @override
   Widget build(BuildContext context) {
+    // Opted out of press animation: still tappable, but perfectly
+    // still (no sink/scale transform, no haptic).
+    if (!widget.animate) {
+      return GestureDetector(
+        behavior: widget.behavior,
+        onTap: widget.onTap,
+        child: widget.child,
+      );
+    }
+
     final bool reduceMotion =
         MediaQuery.maybeOf(context)?.disableAnimations ?? false;
 
