@@ -15,7 +15,28 @@ import '../src/maps_web_stub.dart'
 /// always fully in frame. The circle itself is a native Google
 /// [Circle] in real metres, so it stays geographically true against
 /// the streets at whatever zoom the fit chooses: e.g. at 0.5 km the
-/// map zooms in and the ring spans a real 1 km across.
+/// map zooms in and the ring spans a real 1 km across. The ring is a
+/// dotted polyline whose dots march around the circle (the pattern
+/// start rotates over time), so the outline feels alive.
+
+/// A speech-bubble price pill anchored to a real [LatLng] on the map.
+/// Rendered as a native [Marker] (bitmap icon), so it pans and zooms
+/// with the map and stays fixed to its shop's location.
+class NearZoopMapPin {
+  const NearZoopMapPin({
+    required this.id,
+    required this.position,
+    required this.label,
+    this.selected = false,
+    this.onTap,
+  });
+
+  final String id;
+  final LatLng position;
+  final String label;
+  final bool selected;
+  final VoidCallback? onTap;
+}
 
 /// A Google Map with the NearZoop overlays, mirroring the website's
 /// Google engine (`GoogleCustomerMap.tsx`): the NearZoop styled-maps
@@ -31,6 +52,7 @@ class NearZoopMap extends StatefulWidget {
     this.fix,
     this.radiusKm = 2.0,
     this.interactive = true,
+    this.pins = const <NearZoopMapPin>[],
   });
 
   final LatLng? center;
@@ -47,6 +69,10 @@ class NearZoopMap extends StatefulWidget {
   /// the map is a backdrop, not a tool.
   final bool interactive;
 
+  /// Offer pills anchored to shop locations (Home screen). Empty on
+  /// the location-selection screen, which has no pills.
+  final List<NearZoopMapPin> pins;
+
   @override
   State<NearZoopMap> createState() => _NearZoopMapState();
 }
@@ -54,6 +80,8 @@ class NearZoopMap extends StatefulWidget {
 class _NearZoopMapState extends State<NearZoopMap> {
   GoogleMapController? _mapController;
   BitmapDescriptor? _dotIcon;
+  final Map<String, BitmapDescriptor> _pinIcons = <String, BitmapDescriptor>{};
+  final Set<String> _loadingPins = <String>{};
 
   /// Initial zoom guess for the current radius/width, recomputed in
   /// build; refined by the fit-to-circle animation on map creation.
@@ -67,13 +95,18 @@ class _NearZoopMapState extends State<NearZoopMap> {
   bool _webFailed = false;
 
   static const LatLng _fallbackCenter = LatLng(22.5186, 88.3655);
-  static const CircleId _radiusCircleId = CircleId('nz-cust-radius');
+  static const PolylineId _radiusPolylineId = PolylineId('nz-cust-radius');
+
+  /// Rotation phase (radians) of the dotted radius ring.
+  double _ringPhase = 0;
+  Timer? _ringTimer;
   static const MarkerId _dotMarkerId = MarkerId('nz-cust-dot');
 
   @override
   void initState() {
     super.initState();
     _loadDotIcon();
+    _ensurePinIcons(widget.pins);
     if (kIsWeb) {
       ensureMapsApiLoaded().then((bool ok) {
         if (!mounted) return;
@@ -83,6 +116,118 @@ class _NearZoopMapState extends State<NearZoopMap> {
         });
       });
     }
+  }
+
+  static String _pinKey(NearZoopMapPin pin) =>
+      '${pin.label}|${pin.selected ? 1 : 0}';
+
+  void _ensurePinIcons(List<NearZoopMapPin> pins) {
+    for (final NearZoopMapPin pin in pins) {
+      final String key = _pinKey(pin);
+      if (_pinIcons.containsKey(key) || _loadingPins.contains(key)) {
+        continue;
+      }
+      _loadingPins.add(key);
+      _createPinIcon(pin.label, pin.selected).then((BitmapDescriptor icon) {
+        _loadingPins.remove(key);
+        if (!mounted) return;
+        setState(() => _pinIcons[key] = icon);
+      });
+    }
+  }
+
+  /// Speech-bubble pill bitmap (white, or yellow when selected) with
+  /// ink border, hard shadow and a tail whose tip is the anchor point.
+  /// Drawn at 3x, rendered at logical size (see BitmapDescriptor.bytes).
+  Future<BitmapDescriptor> _createPinIcon(String label, bool selected) async {
+    const double scale = 3;
+    const double fontSize = 13;
+    const double padX = 11;
+    const double padY = 6;
+    const double tailH = 9;
+    final Color bg = selected ? const Color(0xFFFFC631) : Colors.white;
+    const Color ink = Color(0xFF1B1A17);
+
+    final TextPainter painter = TextPainter(
+      text: TextSpan(
+        text: label,
+        style: const TextStyle(
+          fontFamily: 'Inter',
+          fontWeight: FontWeight.w800,
+          fontSize: fontSize,
+          color: ink,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    final double logicalW = painter.width + padX * 2;
+    final double bubbleH = painter.height + padY * 2;
+    final double logicalH = bubbleH + tailH;
+    final double shadow = 2 * scale;
+
+    final ui.PictureRecorder recorder = ui.PictureRecorder();
+    final Canvas canvas = Canvas(recorder);
+    final Rect bubble = Rect.fromLTWH(
+      shadow,
+      shadow,
+      logicalW * scale,
+      bubbleH * scale,
+    );
+    final RRect rrect = RRect.fromRectAndRadius(
+      bubble,
+      Radius.circular(bubbleH * scale / 2),
+    );
+    final double cx = shadow + logicalW * scale / 2;
+    final double tailTipY = shadow + logicalH * scale;
+    final Path tail = Path()
+      ..moveTo(cx - 7 * scale, bubble.bottom - 2 * scale)
+      ..lineTo(cx, tailTipY)
+      ..lineTo(cx + 7 * scale, bubble.bottom - 2 * scale)
+      ..close();
+
+    // Hard shadow (offset copy in ink, fill only).
+    final Paint shadowFill = Paint()..color = ink;
+    canvas.save();
+    canvas.translate(shadow, shadow);
+    canvas.drawRRect(rrect, shadowFill);
+    canvas.drawPath(tail, shadowFill);
+    canvas.restore();
+
+    // Bubble + tail fill, then ink outlines (tail sides only, so no
+    // line crosses the bubble interior).
+    final Paint fill = Paint()..color = bg;
+    canvas.drawPath(tail, fill);
+    canvas.drawRRect(rrect, fill);
+    final Paint stroke = Paint()
+      ..color = ink
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.7 * scale
+      ..strokeJoin = StrokeJoin.round;
+    canvas.drawRRect(rrect, stroke);
+    canvas.drawLine(
+      Offset(cx - 7 * scale, bubble.bottom - 2 * scale),
+      Offset(cx, tailTipY),
+      stroke,
+    );
+    canvas.drawLine(
+      Offset(cx, tailTipY),
+      Offset(cx + 7 * scale, bubble.bottom - 2 * scale),
+      stroke,
+    );
+
+    painter.paint(canvas, Offset(shadow + padX * scale, shadow + padY * scale));
+
+    final int imgW = (logicalW * scale + shadow).ceil() + 4;
+    final int imgH = (logicalH * scale + shadow).ceil() + 4;
+    final ui.Image image = await recorder.endRecording().toImage(imgW, imgH);
+    final ByteData? bytes = await image.toByteData(
+      format: ui.ImageByteFormat.png,
+    );
+    return BitmapDescriptor.bytes(
+      bytes!.buffer.asUint8List(),
+      width: logicalW + shadow / scale + 4 / scale,
+      height: logicalH + shadow / scale + 4 / scale,
+    );
   }
 
   Future<void> _loadDotIcon() async {
@@ -167,7 +312,45 @@ class _NearZoopMapState extends State<NearZoopMap> {
   @override
   void dispose() {
     _fitTimer?.cancel();
+    _ringTimer?.cancel();
     super.dispose();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Spin the dotted ring unless the user prefers reduced motion.
+    final bool reduceMotion =
+        MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    if (!reduceMotion && _ringTimer == null) {
+      _ringTimer = Timer.periodic(const Duration(milliseconds: 50), (_) {
+        if (!mounted) return;
+        setState(() {
+          _ringPhase = (_ringPhase + 0.05236) % (2 * math.pi);
+        });
+      });
+    }
+  }
+
+  /// Points around the radius circle, rotated by [_ringPhase] so the
+  /// dotted pattern appears to march around the ring.
+  List<LatLng> _ringPoints(LatLng center) {
+    final double dLat = widget.radiusKm / 111.32;
+    final double dLng =
+        widget.radiusKm /
+        (111.32 * math.max(math.cos(center.latitude * math.pi / 180), 0.01));
+    const int segments = 120;
+    final List<LatLng> points = <LatLng>[
+      for (int i = 0; i < segments; i++)
+        LatLng(
+          center.latitude +
+              dLat * math.sin(_ringPhase + i * 2 * math.pi / segments),
+          center.longitude +
+              dLng * math.cos(_ringPhase + i * 2 * math.pi / segments),
+        ),
+    ];
+    points.add(points.first);
+    return points;
   }
 
   void _onMapCreated(GoogleMapController controller) {
@@ -179,6 +362,7 @@ class _NearZoopMapState extends State<NearZoopMap> {
   @override
   void didUpdateWidget(NearZoopMap oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _ensurePinIcons(widget.pins);
     if (oldWidget.fix != widget.fix && widget.fix != null) {
       _fitTimer?.cancel();
       _fitToCircle();
@@ -276,14 +460,18 @@ class _NearZoopMapState extends State<NearZoopMap> {
           zoomGesturesEnabled: widget.interactive,
           rotateGesturesEnabled: widget.interactive,
           tiltGesturesEnabled: widget.interactive,
-          circles: <Circle>{
-            Circle(
-              circleId: _radiusCircleId,
-              center: circleCenter,
-              radius: widget.radiusKm * 1000,
-              strokeColor: const Color(0xFFFB4B32),
-              strokeWidth: 4,
-              fillColor: Colors.transparent,
+          // Radius ring as a dotted polyline (Google Circle has no
+          // dash pattern); rotating the points spins the dots.
+          polylines: <Polyline>{
+            Polyline(
+              polylineId: _radiusPolylineId,
+              points: _ringPoints(circleCenter),
+              color: const Color(0xFFFB4B32),
+              width: 5,
+              patterns: const <PatternItem>[PatternItem.dot],
+              jointType: JointType.round,
+              startCap: Cap.roundCap,
+              endCap: Cap.roundCap,
             ),
           },
           markers: <Marker>{
@@ -296,6 +484,19 @@ class _NearZoopMapState extends State<NearZoopMap> {
                 flat: true,
                 zIndexInt: 2,
               ),
+            // Offer pills: native markers at each shop's LatLng, so
+            // they stay glued to their location at any pan/zoom.
+            for (final NearZoopMapPin pin in widget.pins)
+              if (_pinIcons[_pinKey(pin)] != null)
+                Marker(
+                  markerId: MarkerId('nz-pin-${pin.id}'),
+                  position: pin.position,
+                  icon: _pinIcons[_pinKey(pin)]!,
+                  anchor: const Offset(0.5, 1.0),
+                  flat: true,
+                  zIndexInt: pin.selected ? 3 : 2,
+                  onTap: pin.onTap,
+                ),
           },
         ),
       ],

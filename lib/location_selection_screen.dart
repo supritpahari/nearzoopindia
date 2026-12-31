@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import 'location_service.dart';
 import 'home_screen.dart';
 import 'src/locality_search.dart';
+import 'src/location_setup_store.dart';
 import 'widgets/app_motion.dart';
 import 'widgets/nearzoop_map.dart';
 import 'widgets/locality_sheet.dart';
@@ -653,6 +654,15 @@ class _LocationSelectionScreenState extends State<LocationSelectionScreen>
                             onConfirm: () {
                               final String place = _confirmPlace!;
                               final double radius = _radiusKm;
+                              // First-run setup is done: persist it so
+                              // later launches skip this screen entirely.
+                              unawaited(
+                                saveLocationSetup(
+                                  locality: place,
+                                  radiusKm: radius,
+                                  fix: _fix,
+                                ),
+                              );
                               setState(() {
                                 _confirmPlace = null;
                                 _bannerText = '';

@@ -5,9 +5,11 @@ import 'package:flutter/services.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'home_screen.dart';
 import 'location_selection_screen.dart';
 import 'location_service.dart';
 import 'onboarding_screen.dart';
+import 'src/location_setup_store.dart';
 import 'widgets/tap_feedback.dart';
 
 typedef LocationResolver = Future<LocationResult> Function();
@@ -34,6 +36,7 @@ class SplashScreen extends StatefulWidget {
     LocationResolver? locationResolver,
     this.place,
     this.radiusKm = 2,
+    this.useRealMap = true,
   }) : locationResolver = locationResolver ?? resolveCurrentLocation;
 
   final LocationResolver locationResolver;
@@ -45,6 +48,10 @@ class SplashScreen extends StatefulWidget {
 
   /// Search radius shown in the status strip. Defaults to the design's 2 km.
   final double radiusKm;
+
+  /// False renders static design-map artwork instead of the real map
+  /// (widget tests, which inject a fake resolver and land on Home).
+  final bool useRealMap;
 
   @override
   State<SplashScreen> createState() => _SplashScreenState();
@@ -117,7 +124,8 @@ class _SplashScreenState extends State<SplashScreen>
     if (_blockedAttempts >= _maxBlockedAttempts) {
       Navigator.of(context).pushReplacement(
         MaterialPageRoute<void>(
-          builder: (_) => const LocationSelectionScreen(),
+          builder: (_) =>
+              LocationSelectionScreen(useRealMap: widget.useRealMap),
         ),
       );
       return;
@@ -158,6 +166,25 @@ class _SplashScreenState extends State<SplashScreen>
         _advanceTimer = Timer(const Duration(milliseconds: 1000), () async {
           if (!mounted) return;
           final NavigatorState navigator = Navigator.of(context);
+          // Location setup shows only on the first opening: returning
+          // users with a saved setup go straight to Home (fresh fix
+          // preferred, saved fix as fallback).
+          final SavedLocationSetup? setup = await loadSavedLocationSetup();
+          if (setup != null) {
+            if (!mounted) return;
+            navigator.pushReplacement(
+              MaterialPageRoute<void>(
+                builder: (_) => HomeScreen(
+                  locality: setup.locality.isNotEmpty ? setup.locality : _place,
+                  radiusKm: setup.radiusKm,
+                  fix: _fix ?? setup.fix,
+                  useRealMap: widget.useRealMap,
+                ),
+              ),
+            );
+            return;
+          }
+          if (!mounted) return;
           // Welcome screens show only once: returning users go straight
           // to location selection (still carrying the fresh fix).
           if (await hasSeenOnboarding()) {
@@ -167,6 +194,7 @@ class _SplashScreenState extends State<SplashScreen>
                 builder: (_) => LocationSelectionScreen(
                   initialFix: _fix,
                   initialRadiusKm: widget.radiusKm,
+                  useRealMap: widget.useRealMap,
                 ),
               ),
             );
@@ -184,6 +212,7 @@ class _SplashScreenState extends State<SplashScreen>
                       builder: (_) => LocationSelectionScreen(
                         initialFix: _fix,
                         initialRadiusKm: widget.radiusKm,
+                        useRealMap: widget.useRealMap,
                       ),
                     ),
                   );

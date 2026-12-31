@@ -163,6 +163,29 @@ HomeOffer? feedDocToOffer(
     );
   }
 
+  String? fmtDay(String? iso) {
+    final DateTime? d = iso == null ? null : DateTime.tryParse(iso);
+    if (d == null) return null;
+    return '${d.day} ${_kMonths[d.month - 1]} ${d.year}';
+  }
+
+  String? fmtDateTime(String? iso) {
+    final DateTime? d = iso == null ? null : DateTime.tryParse(iso);
+    if (d == null) return null;
+    int hour = d.hour % 12;
+    if (hour == 0) hour = 12;
+    final String ampm = d.hour >= 12 ? 'PM' : 'AM';
+    final String minute = d.minute.toString().padLeft(2, '0');
+    return '${fmtDay(iso)}, $hour:$minute $ampm';
+  }
+
+  final List<dynamic> photosRaw = data['photos'] is List
+      ? data['photos'] as List<dynamic>
+      : const <dynamic>[];
+  final String? photoUrl =
+      (data['shopPhotoUrl'] as String?) ??
+      (photosRaw.isNotEmpty ? photosRaw.first as String? : null);
+
   return HomeOffer(
     id: '${data['shopUid'] ?? ''}_$offerId',
     title: title,
@@ -178,6 +201,21 @@ HomeOffer? feedDocToOffer(
     offsetKm: offsetKm,
     discount: discountPctOf(label),
     expired: expired,
+    description: (data['description'] as String?)?.trim().isNotEmpty == true
+        ? (data['description'] as String).trim()
+        : null,
+    startsLabel: fmtDay(data['startsAt'] as String?),
+    endsFullLabel: fmtDateTime(endsAt),
+    endsAtIso: endsAt,
+    redeemKind: data['redeemKind'] as String?,
+    redeemCode: (data['redeemCode'] as String?)?.trim().isNotEmpty == true
+        ? (data['redeemCode'] as String).trim()
+        : null,
+    redeemCustom: (data['redeemCustom'] as String?)?.trim().isNotEmpty == true
+        ? (data['redeemCustom'] as String).trim()
+        : null,
+    shopUid: (data['shopUid'] as String?) ?? '',
+    shopPhotoUrl: photoUrl,
   );
 }
 
@@ -448,6 +486,65 @@ class NearZoopDataService {
 
   void dispose() {
     _feedSub?.cancel();
+  }
+
+  /// Claims a coupon for the signed-in user: writes `coupons/{code}`
+  /// (same contract as the web's `claimCoupon` — one doc per code,
+  /// created in a transaction so a collision draws a fresh code) and
+  /// returns the code (`NZ-XXXX-XXX`) to show/type at the counter.
+  Future<String> claimCoupon({
+    required String shopUid,
+    required String shopName,
+    required String offerId,
+    required String offerTitle,
+    String? discountLabel,
+    String? endsAtIso,
+  }) async {
+    final String? customerUid = _auth.currentUser?.uid ?? _uid;
+    if (customerUid == null) {
+      throw StateError('Sign in to claim this coupon.');
+    }
+    if (customerUid == shopUid) {
+      throw StateError('You cannot claim an offer from your own shop.');
+    }
+    const String alphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+    final math.Random random = math.Random.secure();
+    String chunk(int n) => List<String>.generate(
+      n,
+      (_) => alphabet[random.nextInt(alphabet.length)],
+    ).join();
+    final String now = DateTime.now().toUtc().toIso8601String();
+    for (int attempt = 0; attempt < 6; attempt++) {
+      final String code = 'NZ-${chunk(4)}-${chunk(3)}';
+      final DocumentReference<Map<String, dynamic>> ref = _firestore
+          .collection('coupons')
+          .doc(code);
+      final bool created = await _firestore.runTransaction((
+        Transaction tx,
+      ) async {
+        final DocumentSnapshot<Map<String, dynamic>> existing = await tx.get(
+          ref,
+        );
+        if (existing.exists) return false;
+        tx.set(ref, <String, dynamic>{
+          'shopUid': shopUid,
+          'shopName': shopName,
+          'offerId': offerId,
+          'offerTitle': offerTitle,
+          if (discountLabel != null && discountLabel.isNotEmpty)
+            'discountLabel': discountLabel,
+          'customerUid': customerUid,
+          'claimedAt': now,
+          'endsAt': endsAtIso,
+          'usedAt': null,
+          'usedBy': null,
+          'revokedAt': null,
+        });
+        return true;
+      });
+      if (created) return code;
+    }
+    throw StateError('Could not allocate a coupon code. Try again.');
   }
 
   Future<void> signOut() async {

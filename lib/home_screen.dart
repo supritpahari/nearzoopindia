@@ -12,6 +12,7 @@ import 'location_selection_screen.dart';
 import 'location_service.dart';
 import 'data_service.dart';
 import 'edit_profile_screen.dart';
+import 'offer_detail_screen.dart';
 import 'phone_auth_service.dart';
 import 'search_screen.dart';
 import 'sign_in_screen.dart';
@@ -43,6 +44,15 @@ class HomeOffer {
     this.saved = false,
     this.discount = 0,
     this.expired = false,
+    this.description,
+    this.startsLabel,
+    this.endsFullLabel,
+    this.endsAtIso,
+    this.redeemKind,
+    this.redeemCode,
+    this.redeemCustom,
+    this.shopUid = '',
+    this.shopPhotoUrl,
   });
 
   final String id;
@@ -67,6 +77,20 @@ class HomeOffer {
   /// under "No longer available" until the user removes them.
   final bool expired;
 
+  /// Detail-screen fields from the feed mirror (null on sample data):
+  /// long description, formatted start/end, raw endsAt ISO for claims.
+  final String? description;
+  final String? startsLabel;
+  final String? endsFullLabel;
+  final String? endsAtIso;
+
+  /// 'screen' | 'code' | 'coupon' | 'custom' (null = coupon default).
+  final String? redeemKind;
+  final String? redeemCode;
+  final String? redeemCustom;
+  final String shopUid;
+  final String? shopPhotoUrl;
+
   HomeOffer copyWith({bool? saved, bool? expired}) => HomeOffer(
     id: id,
     title: title,
@@ -83,6 +107,15 @@ class HomeOffer {
     saved: saved ?? this.saved,
     discount: discount,
     expired: expired ?? this.expired,
+    description: description,
+    startsLabel: startsLabel,
+    endsFullLabel: endsFullLabel,
+    endsAtIso: endsAtIso,
+    redeemKind: redeemKind,
+    redeemCode: redeemCode,
+    redeemCustom: redeemCustom,
+    shopUid: shopUid,
+    shopPhotoUrl: shopPhotoUrl,
   );
 }
 
@@ -572,6 +605,27 @@ class _HomeScreenState extends State<HomeScreen> {
     _data?.setSaved(offer.id, nowSaved);
   }
 
+  /// Opens the offer detail design (hero, shop, dates, redeem card,
+  /// Claim/Directions bar). Selection state updates on return so the
+  /// map pill stays lit, matching the search-return flow.
+  Future<void> _openOffer(HomeOffer offer) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => OfferDetailScreen(
+          offer: offer,
+          fix: _fix,
+          signedInPhone: _signedInPhone,
+          saved: _savedIds.contains(offer.id),
+          onToggleSave: () => _toggleSaved(offer),
+          dataService: _data,
+          phoneAuthService: widget.phoneAuthService,
+        ),
+      ),
+    );
+    if (!mounted) return;
+    setState(() => _selectedOfferId = offer.id);
+  }
+
   Future<void> _openSearch() async {
     final String? pickedId = await Navigator.of(context).push<String>(
       MaterialPageRoute<String>(
@@ -808,7 +862,23 @@ class _HomeScreenState extends State<HomeScreen> {
                 children: <Widget>[
                   Positioned.fill(
                     child: widget.useRealMap
-                        ? NearZoopMap(fix: _fix, radiusKm: _radiusKm)
+                        ? NearZoopMap(
+                            fix: _fix,
+                            radiusKm: _radiusKm,
+                            pins: <NearZoopMapPin>[
+                              for (final HomeOffer o in _offers.where(
+                                (HomeOffer o) => !o.expired,
+                              ))
+                                NearZoopMapPin(
+                                  id: o.id,
+                                  position: _offerLatLng(o),
+                                  label: o.pinLabel,
+                                  selected: o.id == _selectedOfferId,
+                                  onTap: () =>
+                                      setState(() => _selectedOfferId = o.id),
+                                ),
+                            ],
+                          )
                         : Stack(
                             children: <Widget>[
                               Positioned.fill(
@@ -857,16 +927,19 @@ class _HomeScreenState extends State<HomeScreen> {
                             ],
                           ),
                   ),
-                  // Offer price pills scattered inside the radius.
-                  for (final HomeOffer o in _offers.where(
-                    (HomeOffer o) => !o.expired,
-                  ))
-                    _MapPill(
-                      label: o.pinLabel,
-                      position: _pillPosition(o, u, currentMapHeight),
-                      selected: o.id == _selectedOfferId,
-                      onTap: () => setState(() => _selectedOfferId = o.id),
-                    ),
+                  // Offer price pills (static mock only — the real map
+                  // renders them as geographic markers via NearZoopMap,
+                  // so they stay glued to their shops when panning).
+                  if (!widget.useRealMap)
+                    for (final HomeOffer o in _offers.where(
+                      (HomeOffer o) => !o.expired,
+                    ))
+                      _MapPill(
+                        label: o.pinLabel,
+                        position: _pillPosition(o, u, currentMapHeight),
+                        selected: o.id == _selectedOfferId,
+                        onTap: () => setState(() => _selectedOfferId = o.id),
+                      ),
                   // Re-fix button (hidden in full: the sheet's own
                   // search/map rounds replace the map chrome there).
                   if (_extent != _SheetExtent.full)
@@ -1248,18 +1321,65 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ),
                   padding: EdgeInsets.only(bottom: bottomInset),
-                  child: Row(
-                    children: <Widget>[
-                      _tabItem(u, _HomeTab.nearby, Icons.location_on, 'Nearby'),
-                      _tabItem(u, _HomeTab.explore, Icons.grid_view, 'Explore'),
-                      _tabItem(
-                        u,
-                        _HomeTab.saved,
-                        Icons.bookmark_border,
-                        'Saved',
-                      ),
-                      _tabItem(u, _HomeTab.you, Icons.person_outline, 'You'),
-                    ],
+                  child: LayoutBuilder(
+                    builder:
+                        (BuildContext context, BoxConstraints constraints) {
+                          final double slotW =
+                              constraints.maxWidth / _HomeTab.values.length;
+                          return Stack(
+                            children: <Widget>[
+                              // Sliding selection pill: one pill that
+                              // travels to the active tab instead of a
+                              // per-tab pill popping in/out.
+                              AnimatedPositioned(
+                                duration: const Duration(milliseconds: 260),
+                                curve: Curves.easeOutCubic,
+                                left: slotW * _tab.index + (slotW - 58 * u) / 2,
+                                top: 8 * u,
+                                width: 58 * u,
+                                height: 30 * u,
+                                child: Container(
+                                  decoration: BoxDecoration(
+                                    color: _kYellow,
+                                    borderRadius: BorderRadius.circular(18 * u),
+                                    border: Border.all(
+                                      color: _kInk,
+                                      width: 1.6 * u,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              Row(
+                                children: <Widget>[
+                                  _tabItem(
+                                    u,
+                                    _HomeTab.nearby,
+                                    Icons.location_on,
+                                    'Nearby',
+                                  ),
+                                  _tabItem(
+                                    u,
+                                    _HomeTab.explore,
+                                    Icons.grid_view,
+                                    'Explore',
+                                  ),
+                                  _tabItem(
+                                    u,
+                                    _HomeTab.saved,
+                                    Icons.bookmark_border,
+                                    'Saved',
+                                  ),
+                                  _tabItem(
+                                    u,
+                                    _HomeTab.you,
+                                    Icons.person_outline,
+                                    'You',
+                                  ),
+                                ],
+                              ),
+                            ],
+                          );
+                        },
                   ),
                 ),
               ),
@@ -1267,6 +1387,17 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       ),
     );
+  }
+
+  /// Shop location from the offer's east/north offset from the fix —
+  /// the geographic anchor for its map pill/marker.
+  LatLng _offerLatLng(HomeOffer o) {
+    final double lat = _fix.latitude + o.offsetKm.dy / 111.32;
+    final double lng =
+        _fix.longitude +
+        o.offsetKm.dx /
+            (111.32 * math.max(math.cos(_fix.latitude * math.pi / 180), 0.01));
+    return LatLng(lat, lng);
   }
 
   Offset _pillPosition(HomeOffer o, double u, double mapHeight) {
@@ -1529,20 +1660,14 @@ class _HomeScreenState extends State<HomeScreen> {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: <Widget>[
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 220),
-              curve: Curves.easeOut,
-              width: active ? 58 * u : 44 * u,
+            // Icon slot only — the yellow pill is the sliding layer
+            // in the tab bar Stack behind all items.
+            SizedBox(
+              width: 58 * u,
               height: 30 * u,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: active ? _kYellow : Colors.transparent,
-                borderRadius: BorderRadius.circular(18 * u),
-                border: active
-                    ? Border.all(color: _kInk, width: 1.6 * u)
-                    : null,
+              child: Center(
+                child: Icon(icon, size: 21 * u, color: _kInk),
               ),
-              child: Icon(icon, size: 21 * u, color: _kInk),
             ),
             SizedBox(height: 3 * u),
             Text(
@@ -1583,7 +1708,7 @@ class _HomeScreenState extends State<HomeScreen> {
           offer: o,
           saved: true,
           selected: o.id == _selectedOfferId,
-          onTap: () => setState(() => _selectedOfferId = o.id),
+          onTap: () => _openOffer(o),
           onToggleSave: () => _toggleSaved(o),
         ),
       );
@@ -2313,7 +2438,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         offer: o,
                         saved: _savedIds.contains(o.id),
                         selected: o.id == _selectedOfferId,
-                        onTap: () => setState(() => _selectedOfferId = o.id),
+                        onTap: () => _openOffer(o),
                         onToggleSave: () => _toggleSaved(o),
                       ),
                     );
@@ -2518,14 +2643,20 @@ class _HomeScreenState extends State<HomeScreen> {
                   borderRadius: BorderRadius.circular(16 * u),
                   border: Border.all(color: _kInk, width: 2 * u),
                 ),
+                // ClipRRect: a Container's border radius does not clip
+                // its child — without this the photo's square corners
+                // poke over the rounded tile.
                 child: (_profile?.photoUrl ?? '').isNotEmpty
-                    ? Image.network(
-                        _profile!.photoUrl!,
-                        width: 56 * u,
-                        height: 56 * u,
-                        fit: BoxFit.cover,
-                        errorBuilder: (context, error, stackTrace) =>
-                            _avatarInitial(u),
+                    ? ClipRRect(
+                        borderRadius: BorderRadius.circular(14 * u),
+                        child: Image.network(
+                          _profile!.photoUrl!,
+                          width: 56 * u,
+                          height: 56 * u,
+                          fit: BoxFit.cover,
+                          errorBuilder: (context, error, stackTrace) =>
+                              _avatarInitial(u),
+                        ),
                       )
                     : _avatarInitial(u),
               ),
