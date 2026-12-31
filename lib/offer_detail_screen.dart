@@ -43,6 +43,7 @@ class OfferDetailScreen extends StatefulWidget {
     this.onToggleSave,
     this.dataService,
     this.phoneAuthService,
+    this.onOpenShop,
   });
 
   final HomeOffer offer;
@@ -54,6 +55,9 @@ class OfferDetailScreen extends StatefulWidget {
   final VoidCallback? onToggleSave;
   final NearZoopDataService? dataService;
   final PhoneAuthService? phoneAuthService;
+
+  /// Tapping the shop card opens the Business details screen.
+  final VoidCallback? onOpenShop;
 
   @override
   State<OfferDetailScreen> createState() => _OfferDetailScreenState();
@@ -475,64 +479,67 @@ class _OfferDetailScreenState extends State<OfferDetailScreen> {
     final String initial = _offer.shopName.isNotEmpty
         ? _offer.shopName[0].toUpperCase()
         : 'N';
-    return Container(
-      decoration: BoxDecoration(
-        color: _kWhite,
-        borderRadius: BorderRadius.circular(16 * u),
-        border: Border.all(color: _kInk, width: 1.8 * u),
-      ),
-      padding: EdgeInsets.all(14 * u),
-      child: Row(
-        children: <Widget>[
-          Container(
-            width: 48 * u,
-            height: 48 * u,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: _kYellow,
-              borderRadius: BorderRadius.circular(12 * u),
-            ),
-            child: Text(
-              initial,
-              style: TextStyle(
-                fontFamily: 'Inter',
-                fontWeight: FontWeight.w900,
-                fontSize: 22 * u,
-                color: _kInk,
+    return GestureDetector(
+      onTap: widget.onOpenShop,
+      child: Container(
+        decoration: BoxDecoration(
+          color: _kWhite,
+          borderRadius: BorderRadius.circular(16 * u),
+          border: Border.all(color: _kInk, width: 1.8 * u),
+        ),
+        padding: EdgeInsets.all(14 * u),
+        child: Row(
+          children: <Widget>[
+            Container(
+              width: 48 * u,
+              height: 48 * u,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: _kYellow,
+                borderRadius: BorderRadius.circular(12 * u),
+              ),
+              child: Text(
+                initial,
+                style: TextStyle(
+                  fontFamily: 'Inter',
+                  fontWeight: FontWeight.w900,
+                  fontSize: 22 * u,
+                  color: _kInk,
+                ),
               ),
             ),
-          ),
-          SizedBox(width: 12 * u),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Text(
-                  _offer.shopName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontFamily: 'Inter',
-                    fontWeight: FontWeight.w800,
-                    fontSize: 16 * u,
-                    color: _kInk,
+            SizedBox(width: 12 * u),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    _offer.shopName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: 'Inter',
+                      fontWeight: FontWeight.w800,
+                      fontSize: 16 * u,
+                      color: _kInk,
+                    ),
                   ),
-                ),
-                SizedBox(height: 2 * u),
-                Text(
-                  '$_distanceLabel away',
-                  style: TextStyle(
-                    fontFamily: 'Inter',
-                    fontWeight: FontWeight.w500,
-                    fontSize: 13.5 * u,
-                    color: _kMuted,
+                  SizedBox(height: 2 * u),
+                  Text(
+                    '$_distanceLabel away',
+                    style: TextStyle(
+                      fontFamily: 'Inter',
+                      fontWeight: FontWeight.w500,
+                      fontSize: 13.5 * u,
+                      color: _kMuted,
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-          Icon(Icons.chevron_right, size: 20 * u, color: _kMuted),
-        ],
+            Icon(Icons.chevron_right, size: 20 * u, color: _kMuted),
+          ],
+        ),
       ),
     );
   }

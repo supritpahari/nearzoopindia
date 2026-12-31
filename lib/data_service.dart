@@ -248,6 +248,109 @@ class CustomerProfile {
   }
 }
 
+/// Public shop record from `shops/{uid}` (world-readable per
+/// firestore.rules) — the merchant-entered details behind the
+/// Business details screen. Fields the merchant never set are null.
+class ShopDetails {
+  const ShopDetails({
+    required this.shopUid,
+    required this.name,
+    this.category,
+    this.address,
+    this.phone,
+    this.photoUrl,
+    this.verified = false,
+    this.onHoliday = false,
+    this.lat,
+    this.lng,
+    this.todayHoursLabel,
+    this.openNow,
+  });
+
+  final String shopUid;
+  final String name;
+  final String? category;
+  final String? address;
+
+  /// Customer phone, only when the shop opted to show it
+  /// (`showPhone != false`, mirroring the web's ShopProfile).
+  final String? phone;
+  final String? photoUrl;
+  final bool verified;
+  final bool onHoliday;
+  final double? lat;
+  final double? lng;
+
+  /// Today's window e.g. '12:00 PM – 11:00 PM', 'Closed today', or
+  /// null when hours were never set.
+  final String? todayHoursLabel;
+
+  /// Whether `now` falls inside today's window (null = unknown).
+  final bool? openNow;
+
+  static String? _text(dynamic v) =>
+      v is String && v.trim().isNotEmpty ? v.trim() : null;
+
+  static String _fmtTime(String hhmm) {
+    final List<String> parts = hhmm.split(':');
+    final int h = int.tryParse(parts.first) ?? 0;
+    final int m = parts.length > 1 ? int.tryParse(parts[1]) ?? 0 : 0;
+    final int h12 = h % 12 == 0 ? 12 : h % 12;
+    return '$h12:${m.toString().padLeft(2, '0')} ${h >= 12 ? 'PM' : 'AM'}';
+  }
+
+  /// Parses a `shops/{uid}` doc (the web's ShopDraft shape).
+  factory ShopDetails.fromDoc(String shopUid, Map<String, dynamic> data) {
+    // Opening hours: {monSat: {opens, closes} | 'closed' | null, sunday: ...}
+    String? todayLabel;
+    bool? openNow;
+    final dynamic hoursRaw = data['openingHours'];
+    if (hoursRaw is Map<String, dynamic>) {
+      final DateTime now = DateTime.now();
+      final dynamic today = now.weekday == DateTime.sunday
+          ? hoursRaw['sunday']
+          : hoursRaw['monSat'];
+      if (today == 'closed') {
+        todayLabel = 'Closed today';
+        openNow = false;
+      } else if (today is Map<String, dynamic>) {
+        final String opens = '${today['opens'] ?? ''}';
+        final String closes = '${today['closes'] ?? ''}';
+        if (opens.isNotEmpty && closes.isNotEmpty) {
+          todayLabel = '${_fmtTime(opens)} – ${_fmtTime(closes)}';
+          final int nowMins = now.hour * 60 + now.minute;
+          int parseMins(String v) {
+            final List<String> ps = v.split(':');
+            return (int.tryParse(ps.first) ?? 0) * 60 +
+                (ps.length > 1 ? int.tryParse(ps[1]) ?? 0 : 0);
+          }
+
+          final int o = parseMins(opens);
+          final int c = parseMins(closes);
+          openNow = c > o
+              ? (nowMins >= o && nowMins < c)
+              : (nowMins >= o || nowMins < c);
+        }
+      }
+    }
+    final bool showPhone = data['showPhone'] != false;
+    return ShopDetails(
+      shopUid: shopUid,
+      name: _text(data['name']) ?? 'Shop',
+      category: _text(data['category']),
+      address: _text(data['address']),
+      phone: showPhone ? _text(data['customerPhone']) : null,
+      photoUrl: _text(data['shopPhotoUrl']),
+      verified: data['verification'] == 'verified',
+      onHoliday: data['holidayMode'] == true,
+      lat: (data['lat'] as num?)?.toDouble(),
+      lng: (data['lng'] as num?)?.toDouble(),
+      todayHoursLabel: todayLabel,
+      openNow: openNow,
+    );
+  }
+}
+
 /// Owns the live feed + saved-offers subscriptions and the anonymous
 /// customer identity. Construct once (HomeScreen does); call [dispose].
 class NearZoopDataService {
@@ -545,6 +648,23 @@ class NearZoopDataService {
       if (created) return code;
     }
     throw StateError('Could not allocate a coupon code. Try again.');
+  }
+
+  /// One-time read of the public shop doc for the Business details
+  /// screen. Null when the shop/doc doesn't exist or Firebase is
+  /// unavailable (tests) — callers fall back to offer-derived info.
+  Future<ShopDetails?> fetchShopDetails(String shopUid) async {
+    if (shopUid.isEmpty) return null;
+    try {
+      final DocumentSnapshot<Map<String, dynamic>> snap = await _firestore
+          .collection('shops')
+          .doc(shopUid)
+          .get();
+      if (!snap.exists) return null;
+      return ShopDetails.fromDoc(shopUid, snap.data() ?? <String, dynamic>{});
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<void> signOut() async {

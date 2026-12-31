@@ -13,6 +13,7 @@ import 'location_service.dart';
 import 'data_service.dart';
 import 'edit_profile_screen.dart';
 import 'offer_detail_screen.dart';
+import 'shop_details_screen.dart';
 import 'phone_auth_service.dart';
 import 'search_screen.dart';
 import 'sign_in_screen.dart';
@@ -617,6 +618,29 @@ class _HomeScreenState extends State<HomeScreen> {
           signedInPhone: _signedInPhone,
           saved: _savedIds.contains(offer.id),
           onToggleSave: () => _toggleSaved(offer),
+          dataService: _data,
+          phoneAuthService: widget.phoneAuthService,
+          onOpenShop: () => _openShop(offer),
+        ),
+      ),
+    );
+    if (!mounted) return;
+    setState(() => _selectedOfferId = offer.id);
+  }
+
+  /// Business details for an offer's shop (design 8): hero, status
+  /// pills, Directions/Call/Follow, live offers, details card.
+  Future<void> _openShop(HomeOffer offer) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => ShopDetailsScreen(
+          seedOffer: offer,
+          offers: _offers,
+          fix: _fix,
+          locality: _locality,
+          savedIds: _savedIds,
+          onToggleSave: _toggleSaved,
+          signedInPhone: _signedInPhone,
           dataService: _data,
           phoneAuthService: widget.phoneAuthService,
         ),
