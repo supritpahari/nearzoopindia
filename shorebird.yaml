@@ -1,0 +1,15 @@
+# Shorebird Code Push configuration.
+#
+# ONE-TIME SETUP (replaces the placeholder app_id below):
+#   1. Create an account at https://shorebird.dev
+#   2. Install the CLI:  curl -sL https://shorebird.dev/install.sh | bash
+#   3. Run:              shorebird login && shorebird init
+#      (rewrites app_id below with your real app id — commit that)
+#   4. Add a CI token:   shorebird.dev -> Account -> API tokens,
+#      then GitHub repo Settings -> Secrets -> Actions:
+#      SHOREBIRD_TOKEN = <token>
+#
+# After that: pushing to main auto-publishes a Dart-only patch from CI
+# (when lib/ changed), and users receive it on next launch — no store
+# update needed. Native/manifest/Gradle changes still need a release.
+app_id: 00000000-0000-0000-0000-000000000000

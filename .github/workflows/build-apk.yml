@@ -16,11 +16,13 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      # Java 21: maplibre_gl compiles with source release 21
-      # (":maplibre_gl:compileReleaseJavaWithJavac: invalid source
-      # release: 21" under Java 17). The app's own JavaVersion 17
-      # compatibility is still honoured by javac 21.
+      # Java 21: Android plugins (e.g. google_maps_flutter_android)
+      # compile with source release 21, which fails under Java 17.
+      # The app's own JavaVersion 17 compatibility is still honoured
+      # by javac 21.
       - name: Set up Java 21
         uses: actions/setup-java@v4
         with:
@@ -32,6 +34,15 @@ jobs:
         with:
           channel: stable
           cache: true
+
+      # Shorebird code push: installs the CLI used below to build
+      # patchable releases and publish OTA patches. continue-on-error
+      # so a Shorebird outage can never block plain APK builds.
+      - name: Set up Shorebird (code push)
+        continue-on-error: true
+        uses: shorebirdtech/setup-shorebird@v1
+        with:
+          channel: stable
 
       # No SDK downloads: ubuntu-24.04 ships the Android SDK preinstalled
       # (ANDROID_HOME=/usr/local/lib/android-sdk, licences pre-accepted).
@@ -82,8 +93,20 @@ jobs:
       - name: Analyze
         run: flutter analyze --no-pub
 
+      # With SHOREBIRD_TOKEN set and a real app_id in shorebird.yaml,
+      # build via Shorebird so released APKs can receive OTA patches.
+      # Otherwise fall back to a plain Flutter build (unchanged).
       - name: Build release APK
-        run: flutter build apk --release
+        env:
+          SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
+        run: |
+          if [ -n "$SHOREBIRD_TOKEN" ] && command -v shorebird >/dev/null 2>&1 && ! grep -q "00000000-0000" shorebird.yaml; then
+            echo "Building with Shorebird (code-push enabled)..."
+            shorebird build apk --release
+          else
+            echo "Building with Flutter (Shorebird not configured yet — see shorebird.yaml)."
+            flutter build apk --release
+          fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
@@ -107,3 +130,25 @@ jobs:
               --notes "$NOTES" \
               --prerelease
           fi
+
+      # Publish an OTA Dart patch for the release just built, when
+      # this push changed lib/ and Shorebird is configured. Users on
+      # that release receive it on next launch — no store update.
+      - name: Publish code-push patch (Shorebird)
+        if: github.event_name == 'push'
+        continue-on-error: true
+        env:
+          SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
+        run: |
+          if [ -z "$SHOREBIRD_TOKEN" ] || ! command -v shorebird >/dev/null 2>&1 || grep -q "00000000-0000" shorebird.yaml; then
+            echo "Shorebird not configured (token/app_id) — skipping patch publish."
+            exit 0
+          fi
+          CHANGED=$(git diff --name-only "${{ github.event.before }}" "${{ github.event.after }}" -- lib/ | wc -l)
+          if [ "$CHANGED" -eq 0 ]; then
+            echo "No lib/ changes in this push — skipping patch publish."
+            exit 0
+          fi
+          VERSION=$(grep '^version:' pubspec.yaml | awk '{print $2}')
+          echo "Publishing patch for release $VERSION ($CHANGED lib file(s) changed)..."
+          shorebird patch android --release-version="$VERSION" --force

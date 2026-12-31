@@ -30,19 +30,43 @@ A Flutter app for NearZoop — offers in your para, right now.
   `firebase_core` / `firebase_auth` / `cloud_firestore` /
   `firebase_storage` / `firebase_analytics` packages, and a
   `lib/src/firebase.dart` service mirror of the web's `src/firebase.ts`.
-- **Home screen copy** (`lib/home_screen_copy.dart`, `HOME_SCREEN_COPY.md`).
-  The full home screen widget is still to be ported (web
-  `src/screens/CustomerHome.tsx` is ~1260 lines and spans several screens:
-  map-first canvas, location chip, Nearby/Explore/Saved/You tabs, sheets,
-  offer detail, coupons, notifications, profile).
+- **Home screen** (`lib/home_screen.dart`) with the three-state bottom
+  sheet (full-map peek / half list / full list), map offer pills as
+  native markers, Explore categories grid, Saved tab, signed-in
+  profile, offer detail with coupon claiming, and search
+  (`lib/search_screen.dart`); static copy lives in
+  `lib/home_screen_copy.dart` / `HOME_SCREEN_COPY.md`.
 
 ## Tests
 
-`flutter test` (20 tests: splash, onboarding, location selection, tap
-feedback, map GeoJSON builders, map style palette). `flutter analyze` is clean.
+`flutter test` (38 tests: splash, onboarding, location selection,
+change location, sign-in/OTP, tap feedback, saved/home empty states).
+`flutter analyze` is clean.
 
 ## Web vs app
 
 See [WEB_VS_APP.md](WEB_VS_APP.md) for the comparison of the imported web
 files (screens, business modules, Firebase config, rules, functions) with
 the implemented Flutter logic.
+
+## Code push (Shorebird) — patch updates without store updates
+
+Dart-only fixes can be shipped OTA via [Shorebird](https://shorebird.dev):
+users on a Shorebird-built release download the patch on next launch
+(`lib/src/code_push.dart` triggers a background check; the native
+updater also auto-checks). Native changes — new plugins, Android
+manifest/Gradle, icons, permissions — still need a normal release.
+
+One-time setup (needs your Shorebird account, ~5 minutes):
+
+1. Create an account at https://shorebird.dev
+2. Install the CLI and link the app (rewrites `app_id` in `shorebird.yaml`):
+   `curl -sL https://shorebird.dev/install.sh | bash`, then
+   `shorebird login && shorebird init`
+3. Create an API token at shorebird.dev → Account → API tokens, and add
+   it as the `SHOREBIRD_TOKEN` repo secret in GitHub.
+
+After that CI does the rest: pushes to `main` build the release APK
+with Shorebird, and when `lib/` changed the workflow automatically
+publishes a patch for that release version. Locally you can publish
+manually with `shorebird patch android`.

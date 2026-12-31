@@ -3,11 +3,15 @@ import 'package:material_ui/material_ui.dart';
 
 import 'firebase_options.dart';
 import 'splash_screen.dart';
+import 'src/code_push.dart';
 import 'widgets/app_motion.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+  // Background code-push check (never blocks startup; no-op unless
+  // this build was produced by Shorebird — see shorebird.yaml).
+  initCodePush();
   runApp(const NearZoopApp());
 }
 
