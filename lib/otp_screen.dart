@@ -1,7 +1,10 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:sms_autofill/sms_autofill.dart';
 
 import 'phone_auth_service.dart';
 import 'src/analytics.dart';
@@ -15,6 +18,7 @@ class OtpScreen extends StatefulWidget {
     required this.verificationId,
     this.resendToken,
     this.phoneAuthService,
+    this.autofillStream,
   });
 
   /// E.164 number the code was sent to, e.g. +919830045621.
@@ -22,6 +26,11 @@ class OtpScreen extends StatefulWidget {
   final String verificationId;
   final int? resendToken;
   final PhoneAuthService? phoneAuthService;
+
+  /// SMS-autofill code stream override (tests). Null uses the
+  /// Android SMS Retriever stream; iOS uses the field's
+  /// one-time-code autofill hint instead (no stream).
+  final Stream<String>? autofillStream;
 
   @override
   State<OtpScreen> createState() => _OtpScreenState();
@@ -45,6 +54,7 @@ class _OtpScreenState extends State<OtpScreen> {
   int? _resendToken;
   int _secondsLeft = _resendSeconds;
   Timer? _timer;
+  StreamSubscription<String>? _autofillSub;
   bool _busy = false;
   bool _clearing = false;
   String? _error;
@@ -72,10 +82,58 @@ class _OtpScreenState extends State<OtpScreen> {
       if (mounted) _focusNodes[0].requestFocus();
     });
     _startCountdown();
+    _startAutofill();
+  }
+
+  /// Android SMS Retriever autofill: when the OTP SMS arrives, its
+  /// code fills the boxes and verifies automatically. iOS needs no
+  /// stream (the first box carries the one-time-code hint); other
+  /// platforms are no-ops. Never throws into the UI.
+  void _startAutofill() {
+    final Stream<String>? injected = widget.autofillStream;
+    if (injected != null) {
+      _autofillSub?.cancel();
+      _autofillSub = injected.listen(
+        _applyAutofilledCode,
+        onError: (Object _) {},
+      );
+      return;
+    }
+    if (kIsWeb || !Platform.isAndroid) return;
+    try {
+      unawaited(SmsAutoFill().listenForCode(smsCodeRegexPattern: '\\d{6}'));
+      _autofillSub?.cancel();
+      _autofillSub = SmsAutoFill().code.listen(
+        _applyAutofilledCode,
+        onError: (Object _) {},
+      );
+    } catch (_) {}
+  }
+
+  void _stopAutofill() {
+    _autofillSub?.cancel();
+    _autofillSub = null;
+    if (widget.autofillStream == null && !kIsWeb && Platform.isAndroid) {
+      unawaited(SmsAutoFill().unregisterListener().catchError((Object _) {}));
+    }
+  }
+
+  void _applyAutofilledCode(String raw) {
+    final String digits = raw.replaceAll(RegExp(r'[^0-9]'), '');
+    if (digits.length != _codeLength || _busy || !mounted) return;
+    if (_error != null) setState(() => _error = null);
+    _clearing = true;
+    for (int i = 0; i < _codeLength; i++) {
+      _controllers[i].text = digits[i];
+    }
+    _clearing = false;
+    _focusNodes[_codeLength - 1].unfocus();
+    unawaited(_verify());
   }
 
   @override
   void dispose() {
+    _stopAutofill();
     _timer?.cancel();
     for (final TextEditingController c in _controllers) {
       c.dispose();
@@ -193,6 +251,9 @@ class _OtpScreenState extends State<OtpScreen> {
             _resendToken = resendToken;
           });
           _startCountdown();
+          // Re-arm the SMS listener for the fresh code.
+          _stopAutofill();
+          _startAutofill();
           showSignInSnack(context, 'New code sent to $_masked.');
         },
         onAutoSignedIn: (String _) {
@@ -254,6 +315,14 @@ class _OtpScreenState extends State<OtpScreen> {
         child: TextField(
           controller: _controllers[index],
           focusNode: _focusNodes[index],
+          // iOS one-time-code suggestion above the keyboard lands
+          // the full code in the first box; _onBoxChanged then
+          // distributes it across the six boxes and verifies.
+          autofillHints: index == 0
+              ? const <String>[AutofillHints.oneTimeCode]
+              : null,
+          autocorrect: false,
+          enableSuggestions: false,
           keyboardType: TextInputType.number,
           textAlign: TextAlign.center,
           maxLength: 6,

@@ -72,7 +72,9 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   bool _loaded = false;
 
   bool get _signedIn =>
-      (widget.signedInPhone ?? '').isNotEmpty || widget.initialItems != null;
+      (widget.signedInPhone ?? '').isNotEmpty ||
+      widget.initialItems != null ||
+      (widget.dataService?.uid ?? '').isNotEmpty;
 
   List<CustomerNotification> get _unread =>
       _items.where((CustomerNotification n) => !n.read).toList();

@@ -1,14 +1,22 @@
 import 'dart:async';
 
 import 'package:firebase_core/firebase_core.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_error_screen.dart';
+import 'data_service.dart';
 import 'firebase_options.dart';
+import 'notifications_screen.dart';
 import 'splash_screen.dart';
 import 'src/analytics.dart';
 import 'src/code_push.dart';
+import 'src/push_service.dart';
 import 'widgets/app_motion.dart';
+
+/// Root navigator — push taps (and foreground snacks) act through
+/// it from outside the widget tree.
+final GlobalKey<NavigatorState> rootNavigatorKey = GlobalKey<NavigatorState>();
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -23,6 +31,33 @@ Future<void> main() async {
   // Product analytics (guarded; no-op without Firebase support),
   // like the web's firebase.ts isSupported() check.
   unawaited(Analytics.instance.init());
+  // Push: foreground snack + tap deep-links (inbox). Token
+  // registration happens on sign-in (Home listens to identity).
+  unawaited(
+    PushService.instance.init(
+      navigatorKey: rootNavigatorKey,
+      onNotificationTap: () async {
+        final NavigatorState? nav = rootNavigatorKey.currentState;
+        if (nav == null) return;
+        NearZoopDataService? service;
+        try {
+          service = NearZoopDataService();
+        } catch (_) {
+          service = null;
+        }
+        await nav.push<void>(
+          MaterialPageRoute<void>(
+            builder: (_) => NotificationsScreen(
+              offers: const [],
+              fix: const LatLng(0, 0),
+              dataService: service,
+              signedInPhone: service?.signedInPhone,
+            ),
+          ),
+        );
+      },
+    ),
+  );
   // Background code-push check (never blocks startup; no-op unless
   // this build was produced by Shorebird — see shorebird.yaml).
   initCodePush();
@@ -112,6 +147,7 @@ class NearZoopApp extends StatelessWidget {
           },
         ),
       ),
+      navigatorKey: rootNavigatorKey,
       home: const SplashScreen(),
     );
   }

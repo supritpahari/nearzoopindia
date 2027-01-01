@@ -26,6 +26,7 @@ import 'notifications_screen.dart';
 import 'redemption_history_screen.dart';
 import 'settings_screen.dart';
 import 'src/location_setup_store.dart';
+import 'src/push_service.dart';
 import 'trending_screen.dart';
 import 'offer_detail_screen.dart';
 import 'recently_viewed_screen.dart';
@@ -550,13 +551,18 @@ class _HomeScreenState extends State<HomeScreen> {
     // Initial identity, then live updates (phone sign-in links the
     // anonymous uid, so saved offers carry over).
     _signedInPhone = data.signedInPhone;
-    if (_signedInPhone != null) unawaited(data.ensureUserType());
+    if (_signedInPhone != null) {
+      unawaited(data.ensureUserType());
+      unawaited(PushService.instance.registerForUser(data.uid));
+    }
     _phoneSub = data.watchSignedInPhone().listen((String? phone) {
       if (!mounted) return;
       setState(() => _signedInPhone = phone);
       if (phone != null) {
         // New accounts (incl. anon→phone links) get userType:'user'.
         unawaited(data.ensureUserType());
+        // Push delivery: register this device's FCM token.
+        unawaited(PushService.instance.registerForUser(data.uid));
         _resubscribeSaved();
         _subscribeNotifications();
         _couponSub?.cancel();
@@ -3405,6 +3411,8 @@ class _HomeScreenState extends State<HomeScreen> {
         SizedBox(height: 22 * u),
         TapFeedback.sticker(
           onTap: () async {
+            // Stop push delivery to this device for this account.
+            unawaited(PushService.instance.unregisterForUser(_data?.uid));
             await _data?.signOut();
             if (!mounted) return;
             setState(() {
