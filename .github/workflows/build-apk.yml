@@ -48,7 +48,7 @@ jobs:
       # (ANDROID_HOME=/usr/local/lib/android-sdk, licences pre-accepted).
       # `sdkmanager` is not on PATH and must not be overridden to an empty
       # dir, so this step only reports what is already installed.
-      - name: Verify preinstalled Android SDK (no downloads)
+      - name: Verify preinstalled Android SDK
         run: |
           SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
           echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
@@ -58,6 +58,19 @@ jobs:
             echo "::warning::sdkmanager not found at $SDKMANAGER; relying on runner defaults."
           fi
           ls "$ANDROID_SDK_ROOT/platforms" "$ANDROID_SDK_ROOT/build-tools" "$ANDROID_SDK_ROOT/ndk" 2>/dev/null || true
+
+      # compileSdk 37 is required by permission_handler_android and
+      # sms_autofill; ubuntu-24.04 images ship platform 36, so install
+      # the matching platform (licences are pre-accepted on the runner).
+      - name: Install Android platform 37
+        run: |
+          SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" "platforms;android-37"
+          else
+            echo "::error::sdkmanager missing; cannot install platforms;android-37"
+            exit 1
+          fi
 
       # Single fixed dummy keystore, checked into the repo, so every build
       # is signed identically. Fingerprints registered in Firebase for

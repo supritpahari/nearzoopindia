@@ -41,7 +41,9 @@ if (mapsKey.isEmpty()) {
 
 android {
     namespace = "com.nearzoop.india"
-    compileSdk = flutter.compileSdkVersion
+    // Pinned to 37: permission_handler_android 13.x and
+    // sms_autofill require compileSdk 37 (Flutter's default is 36).
+    compileSdk = 37
     // Pin to the NDK already installed locally (Flutter would otherwise
     // auto-download NDK 28.2 via sdkmanager).
     ndkVersion = "27.1.12297006"
