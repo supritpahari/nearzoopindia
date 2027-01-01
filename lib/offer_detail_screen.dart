@@ -15,6 +15,7 @@ import 'phone_auth_service.dart';
 import 'report_problem_screen.dart';
 import 'sign_in_screen.dart';
 import 'src/analytics.dart';
+import 'review_sheet.dart';
 import 'src/recent_views_store.dart';
 import 'widgets/cached_app_image.dart';
 import 'widgets/tap_feedback.dart';
@@ -112,9 +113,37 @@ class _OfferDetailScreenState extends State<OfferDetailScreen> {
       }
     }
     service?.countOfferView(_offer.shopUid, _rawOfferId);
+    if (service != null && _signedInNow && _offer.shopUid.isNotEmpty) {
+      unawaited(
+        service
+            .findMyCoupon(_rawOfferId)
+            .then((CouponRecord? c) {
+              if (!mounted) return;
+              if (c != null) setState(() => _alreadyClaimed = true);
+            })
+            .catchError((Object _) {}),
+      );
+      _reviewSub?.cancel();
+      _reviewSub = service.watchShopReviews(_offer.shopUid).listen((
+        ({List<ReviewRecord> reviews, int count, double average}) summary,
+      ) {
+        if (!mounted) return;
+        setState(() => _reviewSummary = summary);
+      }, onError: (Object _) {});
+    }
+  }
+
+  @override
+  void dispose() {
+    _reviewSub?.cancel();
+    super.dispose();
   }
 
   bool _busy = false;
+  bool _alreadyClaimed = false;
+  StreamSubscription<({List<ReviewRecord> reviews, int count, double average})>?
+  _reviewSub;
+  ({List<ReviewRecord> reviews, int count, double average})? _reviewSummary;
   late bool _signedInNow = (widget.signedInPhone ?? '').isNotEmpty;
 
   HomeOffer get _offer => widget.offer;
@@ -210,7 +239,7 @@ class _OfferDetailScreenState extends State<OfferDetailScreen> {
   /// confirm sheet, then claims. Already-claimed users get the
   /// "already claimed" sheet instead of a second coupon.
   Future<void> _claim() async {
-    if (_busy) return;
+    if (_busy || _alreadyClaimed) return;
     if (!_signedInNow) {
       final bool? ok = await Navigator.of(context).push<bool>(
         MaterialPageRoute<bool>(
@@ -236,6 +265,7 @@ class _OfferDetailScreenState extends State<OfferDetailScreen> {
       if (!mounted) return;
       setState(() => _busy = false);
       if (existing != null) {
+        setState(() => _alreadyClaimed = true);
         await _showAlreadyClaimed(existing);
         return;
       }
@@ -257,6 +287,7 @@ class _OfferDetailScreenState extends State<OfferDetailScreen> {
         'shop_uid': _offer.shopUid,
         'category': _offer.category,
       });
+      setState(() => _alreadyClaimed = true);
       // The pass shows the server doc (streamed live); this record is
       // the just-created snapshot so the pass renders instantly.
       await _openCouponPass(
@@ -272,6 +303,11 @@ class _OfferDetailScreenState extends State<OfferDetailScreen> {
           endsAt: _offer.endsAtIso,
         ),
       );
+      // Ask for a review about the experience right after claiming
+      // (dismissible — never blocks the coupon pass).
+      if (mounted && _offer.shopUid.isNotEmpty) {
+        await _openReviewSheet(askOfferRating: true);
+      }
     } on StateError catch (e) {
       if (!mounted) return;
       setState(() => _busy = false);
@@ -316,6 +352,29 @@ class _OfferDetailScreenState extends State<OfferDetailScreen> {
           Navigator.of(sheetContext).pop();
           await _openCouponPass(existing);
         },
+      ),
+    );
+  }
+
+  Future<void> _openReviewSheet({required bool askOfferRating}) async {
+    final double u = MediaQuery.sizeOf(context).width / 396;
+    await showModalBottomSheet<bool>(
+      context: context,
+      backgroundColor: _kCream,
+      showDragHandle: true,
+      isScrollControlled: true,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24 * u)),
+      ),
+      builder: (BuildContext sheetContext) => ReviewSheet(
+        shopUid: _offer.shopUid,
+        shopName: _offer.shopName,
+        offerId: _rawOfferId,
+        offerTitle: _offer.title,
+        askOfferRating: askOfferRating,
+        dataService: widget.dataService,
+        signedInPhone: widget.signedInPhone,
+        phoneAuthService: widget.phoneAuthService,
       ),
     );
   }
@@ -412,12 +471,15 @@ class _OfferDetailScreenState extends State<OfferDetailScreen> {
     );
   }
 
-  String get _ctaLabel => switch (_kind) {
-    'screen' => 'Show at counter',
-    'code' => 'Use code',
-    'custom' => 'How to redeem',
-    _ => 'Claim offer',
-  };
+  String get _ctaLabel {
+    if (_alreadyClaimed && _kind == 'coupon') return 'Claimed';
+    return switch (_kind) {
+      'screen' => 'Show at counter',
+      'code' => 'Use code',
+      'custom' => 'How to redeem',
+      _ => 'Claim offer',
+    };
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -478,7 +540,13 @@ class _OfferDetailScreenState extends State<OfferDetailScreen> {
                       if (!_offer.expired) ...<Widget>[
                         SizedBox(height: 18 * u),
                         _redeemCard(u),
-                      ] else if (_stillLiveOffers.isNotEmpty) ...<Widget>[
+                      ],
+                      if (_offer.shopUid.isNotEmpty) ...<Widget>[
+                        SizedBox(height: 22 * u),
+                        _reviewsSection(u),
+                      ],
+                      if (_offer.expired &&
+                          _stillLiveOffers.isNotEmpty) ...<Widget>[
                         SizedBox(height: 24 * u),
                         Text(
                           'Still on nearby',
@@ -782,12 +850,285 @@ class _OfferDetailScreenState extends State<OfferDetailScreen> {
         _offer.endsFullLabel ?? _offer.endsLabel.replaceFirst('Ends ', '');
     final List<Widget> boxes = <Widget>[];
     if (_offer.startsLabel != null) {
-      boxes.add(Expanded(child: _dateBox(u, 'STARTS', _offer.startsLabel!)));
+      final DateTime? startsAt = _offer.startsAtIso == null
+          ? null
+          : DateTime.tryParse(_offer.startsAtIso!);
+      final String label = startsAt != null && !startsAt.isAfter(DateTime.now())
+          ? 'STARTED ON'
+          : 'STARTS';
+      boxes.add(Expanded(child: _dateBox(u, label, _offer.startsLabel!)));
       boxes.add(SizedBox(width: 10 * u));
     }
     boxes.add(Expanded(child: _dateBox(u, 'ENDS', endsValue)));
     return Row(children: boxes);
   }
+
+  /// Play-Store-style reviews section (average + star breakdown +
+  /// recent reviews + "Write a review"). Reads the same public
+  /// `shops/{uid}/reviews` collection as the web app.
+  Widget _reviewsSection(double u) {
+    final ({List<ReviewRecord> reviews, int count, double average})? summary =
+        _reviewSummary;
+    final int count = summary?.count ?? 0;
+    final double average = summary?.average ?? 0;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Text(
+          'Reviews',
+          style: TextStyle(
+            fontFamily: 'Inter',
+            fontWeight: FontWeight.w900,
+            fontSize: 22 * u,
+            letterSpacing: -0.3 * u,
+            color: _kInk,
+          ),
+        ),
+        SizedBox(height: 12 * u),
+        Container(
+          padding: EdgeInsets.all(16 * u),
+          decoration: BoxDecoration(
+            color: _kWhite,
+            borderRadius: BorderRadius.circular(18 * u),
+            border: Border.all(color: _kInk, width: 2 * u),
+            boxShadow: <BoxShadow>[
+              BoxShadow(
+                color: _kInk,
+                offset: Offset(3 * u, 3 * u),
+                blurRadius: 0,
+              ),
+            ],
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        count == 0 ? '—' : average.toStringAsFixed(1),
+                        style: TextStyle(
+                          fontFamily: 'Inter',
+                          fontWeight: FontWeight.w900,
+                          fontSize: 34 * u,
+                          color: _kInk,
+                        ),
+                      ),
+                      Text(
+                        count == 1 ? '1 review' : '$count reviews',
+                        style: TextStyle(
+                          fontFamily: 'Inter',
+                          fontWeight: FontWeight.w500,
+                          fontSize: 13 * u,
+                          color: _kMuted,
+                        ),
+                      ),
+                    ],
+                  ),
+                  SizedBox(width: 18 * u),
+                  Expanded(
+                    child: Column(
+                      children: <Widget>[
+                        for (int star = 5; star >= 1; star--)
+                          _ratingBar(u, star, summary?.reviews ?? const []),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              if (count > 0) ...<Widget>[
+                Divider(height: 20 * u, color: _kDivider()),
+                for (final ReviewRecord r
+                    in (summary?.reviews ?? const []).take(5))
+                  Padding(
+                    padding: EdgeInsets.only(bottom: 14 * u),
+                    child: _reviewTile(u, r),
+                  ),
+              ] else
+                Padding(
+                  padding: EdgeInsets.only(top: 4 * u),
+                  child: Text(
+                    'No reviews yet. Be the first to rate ${_offer.shopName}.',
+                    style: TextStyle(
+                      fontFamily: 'Inter',
+                      fontWeight: FontWeight.w500,
+                      fontSize: 13.5 * u,
+                      color: _kMuted,
+                    ),
+                  ),
+                ),
+              Divider(height: 20 * u, color: _kDivider()),
+              SignInCta(
+                label: 'Write a review',
+                icon: Icons.rate_review_outlined,
+                filled: false,
+                width: double.infinity,
+                height: 48 * u,
+                fontSize: 15 * u,
+                onTap: () => _openReviewSheet(askOfferRating: false),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _ratingBar(double u, int star, List<ReviewRecord> reviews) {
+    final int total = reviews.length;
+    final int matches = reviews
+        .where((ReviewRecord r) => r.rating == star)
+        .length;
+    final double pct = total == 0 ? 0 : matches / total;
+    return Padding(
+      padding: EdgeInsets.symmetric(vertical: 1.5 * u),
+      child: Row(
+        children: <Widget>[
+          Text(
+            '$star',
+            style: TextStyle(
+              fontFamily: 'Inter',
+              fontWeight: FontWeight.w700,
+              fontSize: 11 * u,
+              color: _kMuted,
+            ),
+          ),
+          Icon(Icons.star, size: 11 * u, color: const Color(0xFFF5B921)),
+          SizedBox(width: 6 * u),
+          Expanded(
+            child: Container(
+              height: 6 * u,
+              decoration: BoxDecoration(
+                color: const Color(0xFFEDE4CE),
+                borderRadius: BorderRadius.circular(999 * u),
+              ),
+              child: FractionallySizedBox(
+                alignment: Alignment.centerLeft,
+                widthFactor: pct,
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF1E9E5A),
+                    borderRadius: BorderRadius.circular(999 * u),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _reviewTile(double u, ReviewRecord r) {
+    final String initial = (r.customerName ?? 'C').isNotEmpty
+        ? (r.customerName ?? 'C')[0].toUpperCase()
+        : 'C';
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Container(
+          width: 34 * u,
+          height: 34 * u,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(color: _kTagBeige, shape: BoxShape.circle),
+          child: Text(
+            initial,
+            style: TextStyle(
+              fontFamily: 'Inter',
+              fontWeight: FontWeight.w800,
+              fontSize: 14 * u,
+              color: _kInk,
+            ),
+          ),
+        ),
+        SizedBox(width: 10 * u),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      (r.customerName ?? 'Customer').isEmpty
+                          ? 'Customer'
+                          : r.customerName!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontFamily: 'Inter',
+                        fontWeight: FontWeight.w800,
+                        fontSize: 14 * u,
+                        color: _kInk,
+                      ),
+                    ),
+                  ),
+                  for (int i = 0; i < 5; i++)
+                    Icon(
+                      Icons.star,
+                      size: 13 * u,
+                      color: i < r.rating
+                          ? const Color(0xFFF5B921)
+                          : const Color(0xFFE3D9C2),
+                    ),
+                ],
+              ),
+              if ((r.comment ?? '').isNotEmpty) ...<Widget>[
+                SizedBox(height: 3 * u),
+                Text(
+                  r.comment!,
+                  style: TextStyle(
+                    fontFamily: 'Inter',
+                    fontWeight: FontWeight.w400,
+                    fontSize: 13.5 * u,
+                    height: 1.35,
+                    color: _kMuted,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Disabled "Claimed" button — visually quiet, no ripple, no action.
+  Widget _claimedButton(double u) {
+    return Container(
+      width: double.infinity,
+      height: 52 * u,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: const Color(0xFFE6E1D3),
+        borderRadius: BorderRadius.circular(52 * u * 0.2),
+        border: Border.all(
+          color: _kMuted.withValues(alpha: 0.5),
+          width: 1.8 * u,
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Icon(Icons.check, size: 18 * u, color: _kMuted),
+          SizedBox(width: 7 * u),
+          Text(
+            'Claimed',
+            style: TextStyle(
+              fontFamily: 'Inter',
+              fontWeight: FontWeight.w800,
+              fontSize: 16 * u,
+              color: _kMuted,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Color _kDivider() => const Color(0xFFE7DCC2);
 
   Widget _dateBox(double u, String label, String value) {
     return Container(
@@ -991,6 +1332,8 @@ class _OfferDetailScreenState extends State<OfferDetailScreen> {
                       }
                     },
                   )
+                : _alreadyClaimed && _kind == 'coupon'
+                ? _claimedButton(u)
                 : SignInCta(
                     label: _ctaLabel,
                     onTap: _primaryAction,

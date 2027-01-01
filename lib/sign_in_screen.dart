@@ -6,7 +6,9 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'otp_screen.dart';
+import 'account_setup_screen.dart';
 import 'phone_auth_service.dart';
+import 'src/new_account_store.dart';
 import 'widgets/tap_feedback.dart';
 
 const Color kSignInCream = Color(0xFFFFF4E0);
@@ -425,6 +427,7 @@ class _SignInScreenState extends State<SignInScreen> {
 
   final TextEditingController _controller = TextEditingController();
   bool _busy = false;
+  bool _newAccountViaAuto = false;
   String? _error;
 
   @override
@@ -437,8 +440,24 @@ class _SignInScreenState extends State<SignInScreen> {
     if (Navigator.of(context).canPop()) Navigator.of(context).pop(false);
   }
 
-  void _finish(String phoneNumber) {
+  /// After a successful sign-in, brand-new accounts go through the
+  /// one-time 3-step setup wizard (name/email → photo → interests)
+  /// before returning to the caller. Returning users skip it.
+  Future<void> _finish(
+    String phoneNumber,
+    PhoneAuthService service, {
+    bool? newAccount,
+  }) async {
+    final bool isNew = newAccount ?? service.lastSignInWasNewUser;
     widget.onSignedIn?.call(phoneNumber);
+    if (!mounted) return;
+    if (isNew && !(await hasSeenNewAccountSetup()) && mounted) {
+      await Navigator.of(context).push<bool>(
+        MaterialPageRoute<bool>(
+          builder: (_) => AccountSetupScreen(phoneNumber: phoneNumber),
+        ),
+      );
+    }
     if (!mounted) return;
     if (Navigator.of(context).canPop()) {
       Navigator.of(context).pop(true);
@@ -484,6 +503,9 @@ class _SignInScreenState extends State<SignInScreen> {
     try {
       await service.requestCode(
         phoneNumber: phoneNumber,
+        onNewAccount: (String phone, String uid) {
+          _newAccountViaAuto = true;
+        },
         onCodeSent: (String verificationId, int? resendToken) async {
           if (!mounted) return;
           setState(() => _busy = false);
@@ -498,12 +520,24 @@ class _SignInScreenState extends State<SignInScreen> {
             ),
           );
           if (!mounted) return;
-          if (ok == true) _finish(phoneNumber);
+          if (ok == true) {
+            await _finish(
+              phoneNumber,
+              service,
+              newAccount: _newAccountViaAuto || service.lastSignInWasNewUser,
+            );
+          }
         },
         onAutoSignedIn: (String signedInPhone) {
           if (!mounted) return;
           setState(() => _busy = false);
-          _finish(signedInPhone);
+          unawaited(
+            _finish(
+              signedInPhone,
+              service,
+              newAccount: _newAccountViaAuto || service.lastSignInWasNewUser,
+            ),
+          );
         },
         onFailed: (PhoneAuthException e) {
           if (!mounted) return;

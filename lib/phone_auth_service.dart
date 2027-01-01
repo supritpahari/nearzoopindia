@@ -14,6 +14,7 @@ class PhoneAuthException implements Exception {
 
 typedef PhoneCodeSent = void Function(String verificationId, int? resendToken);
 typedef PhoneSignedIn = void Function(String phoneNumber);
+typedef PhoneNewAccount = void Function(String phoneNumber, String uid);
 typedef PhoneFailed = void Function(PhoneAuthException error);
 
 /// Phone (OTP) authentication behind an interface so widget tests can
@@ -24,6 +25,7 @@ abstract class PhoneAuthService {
     required PhoneCodeSent onCodeSent,
     required PhoneSignedIn onAutoSignedIn,
     required PhoneFailed onFailed,
+    PhoneNewAccount? onNewAccount,
     int? forceResendingToken,
   });
 
@@ -31,6 +33,9 @@ abstract class PhoneAuthService {
   /// anonymous (guest identity), the phone credential is linked so saved
   /// offers keep their uid. Returns uid. Throws PhoneAuthException.
   Future<String> confirmCode(String verificationId, String smsCode);
+
+  /// True when the most recent sign-in created a brand-new account.
+  bool get lastSignInWasNewUser;
 
   String? get currentPhone;
   bool get isSignedIn;
@@ -43,6 +48,11 @@ class FirebasePhoneAuthService implements PhoneAuthService {
     : _auth = auth ?? FirebaseAuth.instance;
 
   final FirebaseAuth _auth;
+
+  bool _lastSignInWasNewUser = false;
+
+  @override
+  bool get lastSignInWasNewUser => _lastSignInWasNewUser;
 
   static String friendlyMessage(String code) {
     switch (code) {
@@ -89,6 +99,7 @@ class FirebasePhoneAuthService implements PhoneAuthService {
     required PhoneCodeSent onCodeSent,
     required PhoneSignedIn onAutoSignedIn,
     required PhoneFailed onFailed,
+    PhoneNewAccount? onNewAccount,
     int? forceResendingToken,
   }) async {
     try {
@@ -99,6 +110,10 @@ class FirebasePhoneAuthService implements PhoneAuthService {
         verificationCompleted: (PhoneAuthCredential credential) async {
           try {
             final UserCredential result = await _applyCredential(credential);
+            onNewAccount?.call(
+              result.user?.phoneNumber ?? phoneNumber,
+              result.user?.uid ?? '',
+            );
             onAutoSignedIn(result.user?.phoneNumber ?? phoneNumber);
           } on FirebaseAuthException catch (e) {
             onFailed(_map(e));
@@ -162,7 +177,8 @@ class FirebasePhoneAuthService implements PhoneAuthService {
     // Brand-new accounts get the customer role flag immediately;
     // anonymous→phone links are covered by
     // NearZoopDataService.ensureUserType() on sign-in.
-    if (result.additionalUserInfo?.isNewUser == true) {
+    _lastSignInWasNewUser = result.additionalUserInfo?.isNewUser == true;
+    if (_lastSignInWasNewUser) {
       unawaited(_stampNewUser(result.user?.uid));
     }
     return result;

@@ -65,6 +65,7 @@ class HomeOffer {
     this.expired = false,
     this.description,
     this.startsLabel,
+    this.startsAtIso,
     this.endsFullLabel,
     this.endsAtIso,
     this.redeemKind,
@@ -102,6 +103,7 @@ class HomeOffer {
   /// long description, formatted start/end, raw endsAt ISO for claims.
   final String? description;
   final String? startsLabel;
+  final String? startsAtIso;
   final String? endsFullLabel;
   final String? endsAtIso;
 
@@ -135,6 +137,7 @@ class HomeOffer {
     expired: expired ?? this.expired,
     description: description,
     startsLabel: startsLabel,
+    startsAtIso: startsAtIso,
     endsFullLabel: endsFullLabel,
     endsAtIso: endsAtIso,
     redeemKind: redeemKind,
@@ -411,6 +414,7 @@ class _HomeScreenState extends State<HomeScreen> {
   NearZoopDataService? _data;
   StreamSubscription<List<HomeOffer>>? _feedSub;
   StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
+  Timer? _locationPollTimer;
   StreamSubscription<List<CouponRecord>>? _couponSub;
   StreamSubscription<List<FollowingShop>>? _followingSub;
   int _couponCount = 0;
@@ -474,6 +478,7 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     }
     unawaited(_probeStates());
+    _startLocationPolling();
   }
 
   /// Offline-cached and chosen-area probes: real connectivity +
@@ -669,6 +674,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _profileSub?.cancel();
     _notifSub?.cancel();
     _connectivitySub?.cancel();
+    _locationPollTimer?.cancel();
     _couponSub?.cancel();
     _followingSub?.cancel();
     _data?.dispose();
@@ -1026,6 +1032,40 @@ class _HomeScreenState extends State<HomeScreen> {
     _subscribeFeed();
   }
 
+  /// Periodic location refresh (every 30 s while Home is active),
+  /// keeping the map fix, locality, distances and feed in sync with
+  /// the device's real position. Only re-subscribes the feed when
+  /// the fix actually changed, and stays silent on errors so a
+  /// transient GPS failure never interrupts the user.
+  void _startLocationPolling() {
+    _locationPollTimer?.cancel();
+    _locationPollTimer = Timer.periodic(
+      const Duration(seconds: 30),
+      (_) => unawaited(_refreshLocationQuietly()),
+    );
+  }
+
+  Future<void> _refreshLocationQuietly() async {
+    if (_fixing || !mounted) return;
+    if (_locationOff || widget.chosenAreaOverride == true) return;
+    try {
+      final LocationResult result = await resolveCurrentLocation();
+      if (!mounted || result.status != LocationStatus.found) return;
+      final double? lat = result.lat;
+      final double? lng = result.lng;
+      final String place = (result.place ?? '').trim();
+      final bool moved =
+          lat != null && lng != null && (_fix.latitude - lat).abs() > 0.00001 ||
+          (lng != null && (_fix.longitude - lng).abs() > 0.00001);
+      if (!moved && (place.isEmpty || place == _locality)) return;
+      setState(() {
+        if (lat != null && lng != null) _fix = LatLng(lat, lng);
+        if (place.isNotEmpty) _locality = place;
+      });
+      if (moved) _subscribeFeed();
+    } catch (_) {}
+  }
+
   Future<void> _refix() async {
     if (_fixing) return;
     setState(() => _fixing = true);
@@ -1227,6 +1267,8 @@ class _HomeScreenState extends State<HomeScreen> {
                                   id: o.id,
                                   position: _offerLatLng(o),
                                   label: o.pinLabel,
+                                  color: o.tileColor,
+                                  foreground: o.tileForeground,
                                   selected: o.id == _selectedOfferId,
                                   onTap: () =>
                                       setState(() => _selectedOfferId = o.id),

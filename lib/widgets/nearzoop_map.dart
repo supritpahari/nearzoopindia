@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 
 import '../src/google_map_style.dart';
+import '../src/map_pin_bitmap.dart';
 import '../src/maps_web_stub.dart'
     if (dart.library.js_interop) '../src/maps_web_impl.dart';
 
@@ -27,6 +28,8 @@ class NearZoopMapPin {
     required this.id,
     required this.position,
     required this.label,
+    this.color = Colors.white,
+    this.foreground = const Color(0xFF1B1A17),
     this.selected = false,
     this.onTap,
   });
@@ -34,6 +37,11 @@ class NearZoopMapPin {
   final String id;
   final LatLng position;
   final String label;
+
+  /// Offer tile colour — the chip wears the deal's own colour,
+  /// not a generic white bubble.
+  final Color color;
+  final Color foreground;
   final bool selected;
   final VoidCallback? onTap;
 }
@@ -119,7 +127,7 @@ class _NearZoopMapState extends State<NearZoopMap> {
   }
 
   static String _pinKey(NearZoopMapPin pin) =>
-      '${pin.label}|${pin.selected ? 1 : 0}';
+      '${pin.label}|${pin.color.toARGB32()}|${pin.foreground.toARGB32()}|${pin.selected ? 1 : 0}';
 
   void _ensurePinIcons(List<NearZoopMapPin> pins) {
     for (final NearZoopMapPin pin in pins) {
@@ -128,106 +136,23 @@ class _NearZoopMapState extends State<NearZoopMap> {
         continue;
       }
       _loadingPins.add(key);
-      _createPinIcon(pin.label, pin.selected).then((BitmapDescriptor icon) {
+      MapPinBitmap.render(
+        label: pin.label,
+        color: pin.color,
+        foreground: pin.foreground,
+        selected: pin.selected,
+      ).then((MapPinArt art) {
         _loadingPins.remove(key);
         if (!mounted) return;
-        setState(() => _pinIcons[key] = icon);
+        setState(
+          () => _pinIcons[key] = BitmapDescriptor.bytes(
+            art.bytes,
+            width: art.logicalSize.width,
+            height: art.logicalSize.height,
+          ),
+        );
       });
     }
-  }
-
-  /// Speech-bubble pill bitmap (white, or yellow when selected) with
-  /// ink border, hard shadow and a tail whose tip is the anchor point.
-  /// Drawn at 3x, rendered at logical size (see BitmapDescriptor.bytes).
-  Future<BitmapDescriptor> _createPinIcon(String label, bool selected) async {
-    const double scale = 3;
-    const double fontSize = 17;
-    const double padX = 16;
-    const double padY = 9;
-    const double tailH = 12;
-    final Color bg = selected ? const Color(0xFFFFC631) : Colors.white;
-    const Color ink = Color(0xFF1B1A17);
-
-    final TextPainter painter = TextPainter(
-      text: TextSpan(
-        text: label,
-        style: const TextStyle(
-          fontFamily: 'Inter',
-          fontWeight: FontWeight.w800,
-          fontSize: fontSize,
-          color: ink,
-        ),
-      ),
-      textDirection: TextDirection.ltr,
-    )..layout();
-    final double logicalW = painter.width + padX * 2;
-    final double bubbleH = painter.height + padY * 2;
-    final double logicalH = bubbleH + tailH;
-    final double shadow = 2 * scale;
-
-    final ui.PictureRecorder recorder = ui.PictureRecorder();
-    final Canvas canvas = Canvas(recorder);
-    final Rect bubble = Rect.fromLTWH(
-      shadow,
-      shadow,
-      logicalW * scale,
-      bubbleH * scale,
-    );
-    final RRect rrect = RRect.fromRectAndRadius(
-      bubble,
-      Radius.circular(bubbleH * scale / 2),
-    );
-    final double cx = shadow + logicalW * scale / 2;
-    final double tailTipY = shadow + logicalH * scale;
-    final Path tail = Path()
-      ..moveTo(cx - 7 * scale, bubble.bottom - 2 * scale)
-      ..lineTo(cx, tailTipY)
-      ..lineTo(cx + 7 * scale, bubble.bottom - 2 * scale)
-      ..close();
-
-    // Hard shadow (offset copy in ink, fill only).
-    final Paint shadowFill = Paint()..color = ink;
-    canvas.save();
-    canvas.translate(shadow, shadow);
-    canvas.drawRRect(rrect, shadowFill);
-    canvas.drawPath(tail, shadowFill);
-    canvas.restore();
-
-    // Bubble + tail fill, then ink outlines (tail sides only, so no
-    // line crosses the bubble interior).
-    final Paint fill = Paint()..color = bg;
-    canvas.drawPath(tail, fill);
-    canvas.drawRRect(rrect, fill);
-    final Paint stroke = Paint()
-      ..color = ink
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.7 * scale
-      ..strokeJoin = StrokeJoin.round;
-    canvas.drawRRect(rrect, stroke);
-    canvas.drawLine(
-      Offset(cx - 7 * scale, bubble.bottom - 2 * scale),
-      Offset(cx, tailTipY),
-      stroke,
-    );
-    canvas.drawLine(
-      Offset(cx, tailTipY),
-      Offset(cx + 7 * scale, bubble.bottom - 2 * scale),
-      stroke,
-    );
-
-    painter.paint(canvas, Offset(shadow + padX * scale, shadow + padY * scale));
-
-    final int imgW = (logicalW * scale + shadow).ceil() + 4;
-    final int imgH = (logicalH * scale + shadow).ceil() + 4;
-    final ui.Image image = await recorder.endRecording().toImage(imgW, imgH);
-    final ByteData? bytes = await image.toByteData(
-      format: ui.ImageByteFormat.png,
-    );
-    return BitmapDescriptor.bytes(
-      bytes!.buffer.asUint8List(),
-      width: logicalW + shadow / scale + 4 / scale,
-      height: logicalH + shadow / scale + 4 / scale,
-    );
   }
 
   Future<void> _loadDotIcon() async {

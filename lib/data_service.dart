@@ -206,6 +206,7 @@ HomeOffer? feedDocToOffer(
         ? (data['description'] as String).trim()
         : null,
     startsLabel: fmtDay(data['startsAt'] as String?),
+    startsAtIso: data['startsAt'] as String?,
     endsFullLabel: fmtDateTime(endsAt),
     endsAtIso: endsAt,
     redeemKind: data['redeemKind'] as String?,
@@ -682,6 +683,50 @@ int? parseRupeeAmount(String? text) {
   final Match? m = RegExp(r'₹\s*([\d,]+)').firstMatch(text);
   if (m == null) return null;
   return int.tryParse(m.group(1)!.replaceAll(',', ''));
+}
+
+/// A shop review (`shops/{uid}/reviews/{offerId}_{customerUid}`,
+/// the web's `ReviewRecord`). `rating` is the shop rating;
+/// `offerRating` is optional. Reviews are publicly readable.
+class ReviewRecord {
+  const ReviewRecord({
+    required this.id,
+    required this.customerUid,
+    required this.shopUid,
+    this.offerId,
+    required this.rating,
+    this.offerRating,
+    this.comment,
+    this.customerName,
+    this.createdAt,
+  });
+
+  final String id;
+  final String customerUid;
+  final String shopUid;
+  final String? offerId;
+  final int rating;
+  final int? offerRating;
+  final String? comment;
+  final String? customerName;
+  final DateTime? createdAt;
+
+  factory ReviewRecord.fromDoc(String id, Map<String, dynamic> d) {
+    DateTime? createdAt;
+    final dynamic raw = d['createdAt'];
+    if (raw is Timestamp) createdAt = raw.toDate();
+    return ReviewRecord(
+      id: id,
+      customerUid: (d['customerUid'] as String?) ?? '',
+      shopUid: (d['shopUid'] as String?) ?? '',
+      offerId: d['offerId'] as String?,
+      rating: (d['rating'] as num?)?.toInt() ?? 0,
+      offerRating: (d['offerRating'] as num?)?.toInt(),
+      comment: d['comment'] as String?,
+      customerName: d['customerName'] as String?,
+      createdAt: createdAt,
+    );
+  }
 }
 
 /// Owns the live feed + saved-offers subscriptions and the anonymous
@@ -1478,6 +1523,73 @@ class NearZoopDataService {
           .then((_) {})
           .catchError((Object _) {}),
     );
+  }
+
+  /// Live reviews for a shop (public), plus average and count.
+  Stream<({List<ReviewRecord> reviews, int count, double average})>
+  watchShopReviews(String shopUid) {
+    return _firestore
+        .collection('shops')
+        .doc(shopUid)
+        .collection('reviews')
+        .orderBy('createdAt', descending: true)
+        .snapshots()
+        .map((QuerySnapshot<Map<String, dynamic>> snap) {
+          final List<ReviewRecord> reviews = snap.docs
+              .map(
+                (QueryDocumentSnapshot<Map<String, dynamic>> doc) =>
+                    ReviewRecord.fromDoc(doc.id, doc.data()),
+              )
+              .toList();
+          final int count = reviews.length;
+          final double average = count == 0
+              ? 0
+              : reviews.fold<double>(
+                      0,
+                      (double sum, ReviewRecord r) => sum + r.rating,
+                    ) /
+                    count;
+          return (reviews: reviews, count: count, average: average);
+        });
+  }
+
+  /// Writes (or replaces) the signed-in user's review for one offer —
+  /// mirror of the web's `saveReview`, with the same deterministic
+  /// `{offerId}_{customerUid}` doc id and allowed keys.
+  Future<void> saveReview({
+    required String shopUid,
+    required String offerId,
+    required int rating,
+    int? offerRating,
+    String comment = '',
+    String? customerName,
+  }) async {
+    final String? uid = _auth.currentUser?.uid ?? _uid;
+    if (uid == null) throw StateError('Sign in to leave a review.');
+    if (shopUid.isEmpty || offerId.isEmpty) {
+      throw StateError('This offer cannot be reviewed.');
+    }
+    final Map<String, dynamic> body = <String, dynamic>{
+      'customerUid': uid,
+      'shopUid': shopUid,
+      'offerId': offerId,
+      'rating': rating.clamp(1, 5),
+      'createdAt': FieldValue.serverTimestamp(),
+    };
+    if (offerRating != null) body['offerRating'] = offerRating.clamp(1, 5);
+    final String trimmed = comment.trim();
+    if (trimmed.isNotEmpty) body['comment'] = trimmed;
+    // Never send a phone number as a display name.
+    final String? name = customerName?.trim();
+    if (name != null && name.isNotEmpty && !name.contains(RegExp(r'\d'))) {
+      body['customerName'] = name.length > 80 ? name.substring(0, 80) : name;
+    }
+    await _firestore
+        .collection('shops')
+        .doc(shopUid)
+        .collection('reviews')
+        .doc('${offerId}_$uid')
+        .set(body, SetOptions(merge: true));
   }
 
   /// Live inbox for the signed-in user, newest first, capped at 50
