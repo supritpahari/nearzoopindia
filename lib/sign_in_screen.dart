@@ -1,7 +1,6 @@
 import 'src/analytics.dart';
 
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -135,67 +134,74 @@ class _SignInCtaState extends State<SignInCta> {
     final Color fg = widget.filled ? kSignInWhite : kSignInInk;
     final double shadow = widget.height * 0.07;
 
-    // Flutter's default Material press feedback (ripple) — the
-    // same animation as every other tappable element in the app.
-    return Material(
-      color: bg,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(widget.height * 0.2),
-        side: BorderSide(color: kSignInInk, width: widget.height * 0.055),
-      ),
-      elevation: 0,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(widget.height * 0.2),
-        splashColor: fg.withValues(alpha: 0.18),
-        highlightColor: fg.withValues(alpha: 0.08),
-        onTap: widget.busy ? null : widget.onTap,
-        child: Container(
-          width: widget.width,
-          height: widget.height,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(widget.height * 0.2),
-            border: Border.all(color: kSignInInk, width: widget.height * 0.055),
-            boxShadow: <BoxShadow>[
-              BoxShadow(
-                color: kSignInInk,
-                offset: Offset(shadow, shadow),
-                blurRadius: 0,
-              ),
-            ],
+    final BorderRadius radius = BorderRadius.circular(widget.height * 0.2);
+    // Sticker construction: a hard ink shadow sits BEHIND the opaque
+    // Material face (a shadow on the face itself would paint over it),
+    // and the face carries the default Material ripple.
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: radius,
+        boxShadow: <BoxShadow>[
+          BoxShadow(
+            color: kSignInInk,
+            offset: Offset(shadow, shadow),
+            blurRadius: 0,
           ),
-          alignment: Alignment.center,
-          child: widget.busy
-              ? SizedBox(
-                  width: widget.fontSize * 1.3,
-                  height: widget.fontSize * 1.3,
-                  child: CircularProgressIndicator(strokeWidth: 2.5, color: fg),
-                )
-              : Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    if (widget.icon != null) ...<Widget>[
-                      Icon(
-                        widget.icon,
-                        size: widget.fontSize * 1.15,
+        ],
+      ),
+      child: Material(
+        color: bg,
+        shape: RoundedRectangleBorder(
+          borderRadius: radius,
+          side: BorderSide(color: kSignInInk, width: widget.height * 0.055),
+        ),
+        elevation: 0,
+        child: InkWell(
+          borderRadius: radius,
+          splashColor: fg.withValues(alpha: 0.18),
+          highlightColor: fg.withValues(alpha: 0.08),
+          onTap: widget.busy ? null : widget.onTap,
+          child: SizedBox(
+            width: widget.width,
+            height: widget.height,
+            child: Center(
+              child: widget.busy
+                  ? SizedBox(
+                      width: widget.fontSize * 1.3,
+                      height: widget.fontSize * 1.3,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.5,
                         color: fg,
                       ),
-                      SizedBox(width: widget.fontSize * 0.6),
-                    ],
-                    Flexible(
-                      child: Text(
-                        widget.label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontFamily: 'Inter',
-                          fontWeight: FontWeight.w800,
-                          fontSize: widget.fontSize,
-                          color: fg,
+                    )
+                  : Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        if (widget.icon != null) ...<Widget>[
+                          Icon(
+                            widget.icon,
+                            size: widget.fontSize * 1.15,
+                            color: fg,
+                          ),
+                          SizedBox(width: widget.fontSize * 0.6),
+                        ],
+                        Flexible(
+                          child: Text(
+                            widget.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontFamily: 'Inter',
+                              fontWeight: FontWeight.w800,
+                              fontSize: widget.fontSize,
+                              color: fg,
+                            ),
+                          ),
                         ),
-                      ),
+                      ],
                     ),
-                  ],
-                ),
+            ),
+          ),
         ),
       ),
     );
@@ -264,27 +270,43 @@ class SignInFrame extends StatelessWidget {
       ),
       child: Scaffold(
         backgroundColor: kSignInCream,
-        // The keyboard must overlay, not resize: with adjustResize the
-        // body height shrinks when the keyboard opens and the fixed
-        // frame's scale (derived from that height) collapses — the
-        // whole screen visibly shrinks while typing.
-        resizeToAvoidBottomInset: false,
+        // Width-based scaling means the keyboard resizing the body no
+        // longer changes the scale (the old height-contain formula
+        // collapsed the whole screen while typing); the scroll view
+        // below keeps every control reachable when the keyboard is up.
+        resizeToAvoidBottomInset: true,
         body: LayoutBuilder(
           builder: (context, constraints) {
             final EdgeInsets insets = MediaQuery.paddingOf(context);
-            final double scale = math.min(
-              (constraints.maxWidth - insets.horizontal) / (designWidth / 3),
-              (constraints.maxHeight - insets.vertical) / (designHeight / 3),
-            );
+            // Scale by WIDTH only — same rule as every other screen
+            // (u = width / designWidthLogical). The old min(width,height)
+            // contain fit shrank text and buttons on tall phones because
+            // the 892dp design canvas is taller than the usable area.
+            final double scale =
+                (constraints.maxWidth - insets.horizontal) / (designWidth / 3);
             double u(double designPx) => designPx / 3 * scale;
+            final double frameHeight = u(designHeight);
+            // The design canvas carries ~35% empty cream below the
+            // content, so at width scale the frame can be a little
+            // taller than the viewport. Lock scrolling unless the
+            // keyboard is up (then the form must stay reachable).
+            final bool keyboardOpen =
+                MediaQuery.viewInsetsOf(context).bottom > 0;
             return ColoredBox(
               color: kSignInCream,
-              child: Padding(
-                padding: insets,
-                child: Center(
+              child: SingleChildScrollView(
+                physics: keyboardOpen
+                    ? const ClampingScrollPhysics()
+                    : const NeverScrollableScrollPhysics(),
+                padding: EdgeInsets.only(
+                  top: insets.top,
+                  bottom: insets.bottom,
+                ),
+                child: Align(
+                  alignment: Alignment.topCenter,
                   child: SizedBox(
                     width: u(designWidth),
-                    height: u(designHeight),
+                    height: frameHeight,
                     child: builder(u),
                   ),
                 ),
