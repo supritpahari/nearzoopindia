@@ -8,6 +8,7 @@ import 'package:firebase_storage/firebase_storage.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'home_screen.dart';
+import 'src/image_cache.dart';
 
 /// Firestore data layer for the customer app.
 ///
@@ -216,6 +217,8 @@ HomeOffer? feedDocToOffer(
         : null,
     shopUid: (data['shopUid'] as String?) ?? '',
     shopPhotoUrl: photoUrl,
+    views: (data['views'] as num?)?.toInt() ?? 0,
+    saves: (data['saves'] as num?)?.toInt() ?? 0,
   );
 }
 
@@ -351,6 +354,336 @@ class ShopDetails {
   }
 }
 
+/// One doc in the customer's in-app inbox
+/// (`customerNotifications/{uid}/items`, written only by the server:
+/// `new-offer` from /api/notify-followers, `rate-offer` from
+/// /api/rate-prompt). The customer may flip `read` and nothing else.
+class CustomerNotification {
+  const CustomerNotification({
+    required this.id,
+    required this.kind,
+    required this.title,
+    this.body,
+    this.shopUid,
+    this.shopName,
+    this.offerId,
+    this.offerTitle,
+    this.read = false,
+    this.at,
+  });
+
+  final String id;
+  final String kind;
+  final String title;
+  final String? body;
+  final String? shopUid;
+  final String? shopName;
+  final String? offerId;
+  final String? offerTitle;
+  final bool read;
+  final DateTime? at;
+
+  CustomerNotification copyWith({bool? read}) => CustomerNotification(
+    id: id,
+    kind: kind,
+    title: title,
+    body: body,
+    shopUid: shopUid,
+    shopName: shopName,
+    offerId: offerId,
+    offerTitle: offerTitle,
+    read: read ?? this.read,
+    at: at,
+  );
+
+  static String? _text(dynamic v) =>
+      v is String && v.trim().isNotEmpty ? v.trim() : null;
+
+  factory CustomerNotification.fromDoc(String id, Map<String, dynamic> data) {
+    DateTime? at;
+    final dynamic rawAt = data['at'];
+    if (rawAt is Timestamp) at = rawAt.toDate();
+    return CustomerNotification(
+      id: id,
+      kind: _text(data['kind']) ?? '',
+      title: _text(data['title']) ?? 'Notification',
+      body: _text(data['body']),
+      shopUid: _text(data['shopUid']),
+      shopName: _text(data['shopName']),
+      offerId: _text(data['offerId']),
+      offerTitle: _text(data['offerTitle']),
+      read: data['read'] == true,
+      at: at,
+    );
+  }
+}
+
+/// Lifecycle of a claimed coupon — the web's `couponState` precedence:
+/// used wins over revoked, revoked wins over expired.
+enum CouponState { valid, used, expired, revoked }
+
+/// A claimed coupon — one server doc per code at `coupons/{code}`
+/// (the doc id IS the code, so the merchant's scan is a single get).
+/// The QR on the pass encodes only [code]; this doc is the source of
+/// truth for worth, window, and used/revoked state. Everything the
+/// pass needs is copied onto the doc at claim time.
+class CouponRecord {
+  const CouponRecord({
+    required this.code,
+    required this.shopUid,
+    required this.shopName,
+    required this.offerId,
+    required this.offerTitle,
+    this.discountLabel,
+    required this.customerUid,
+    required this.claimedAt,
+    this.endsAt,
+    this.usedAt,
+    this.usedBy,
+    this.revokedAt,
+  });
+
+  final String code;
+  final String shopUid;
+  final String shopName;
+  final String offerId;
+  final String offerTitle;
+  final String? discountLabel;
+  final String customerUid;
+  final String claimedAt;
+  final String? endsAt;
+  final String? usedAt;
+  final String? usedBy;
+  final String? revokedAt;
+
+  /// The coupon's usable window: 24 h from the server-stamped
+  /// [claimedAt], capped at the offer's [endsAt] when sooner.
+  DateTime? get validUntil {
+    final DateTime? claimed = DateTime.tryParse(claimedAt)?.toLocal();
+    final DateTime? claimBound = claimed?.add(const Duration(hours: 24));
+    final DateTime? offerEnd = endsAt == null
+        ? null
+        : DateTime.tryParse(endsAt!)?.toLocal();
+    if (claimBound == null) return offerEnd;
+    if (offerEnd == null || claimBound.isBefore(offerEnd)) return claimBound;
+    return offerEnd;
+  }
+
+  CouponState stateAt(DateTime now) {
+    if (usedAt != null) return CouponState.used;
+    if (revokedAt != null) return CouponState.revoked;
+    final DateTime? until = validUntil;
+    if (until != null && until.isBefore(now)) return CouponState.expired;
+    return CouponState.valid;
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'shopUid': shopUid,
+    'shopName': shopName,
+    'offerId': offerId,
+    'offerTitle': offerTitle,
+    if (discountLabel != null) 'discountLabel': discountLabel,
+    'customerUid': customerUid,
+    'claimedAt': claimedAt,
+    'endsAt': endsAt,
+    'usedAt': usedAt,
+    'usedBy': usedBy,
+    'revokedAt': revokedAt,
+  };
+
+  static String _str(dynamic v) => v is String ? v : '';
+
+  static String? _maybeStr(dynamic v) => v is String && v.isNotEmpty ? v : null;
+
+  factory CouponRecord.fromDoc(String code, Map<String, dynamic> data) =>
+      CouponRecord(
+        code: code,
+        shopUid: _str(data['shopUid']),
+        shopName: _str(data['shopName']),
+        offerId: _str(data['offerId']),
+        offerTitle: _str(data['offerTitle']),
+        discountLabel: _maybeStr(data['discountLabel']),
+        customerUid: _str(data['customerUid']),
+        claimedAt: _str(data['claimedAt']),
+        endsAt: _maybeStr(data['endsAt']),
+        usedAt: _maybeStr(data['usedAt']),
+        usedBy: _maybeStr(data['usedBy']),
+        revokedAt: _maybeStr(data['revokedAt']),
+      );
+}
+
+/// Notification preferences (design: notification settings) —
+/// stored under `users/{uid}.profile.notificationPrefs` (the rules
+/// only allow `profile`/`email`/`whatsappNumber` top-level keys, and
+/// the profile map is the app's own merge target). Defaults match
+/// the design: everything on except report updates, quiet hours
+/// 10:00 PM – 8:00 AM.
+class NotificationPrefs {
+  const NotificationPrefs({
+    this.all = true,
+    this.nearby = true,
+    this.savedEnding = true,
+    this.followedShops = true,
+    this.couponReminders = true,
+    this.reportUpdates = false,
+    this.quietEnabled = true,
+    this.quietStartMin = 22 * 60,
+    this.quietEndMin = 8 * 60,
+  });
+
+  final bool all;
+  final bool nearby;
+  final bool savedEnding;
+  final bool followedShops;
+  final bool couponReminders;
+  final bool reportUpdates;
+  final bool quietEnabled;
+
+  /// Minutes since midnight (e.g. 22:00 → 1320). Window may wrap
+  /// midnight (start > end).
+  final int quietStartMin;
+  final int quietEndMin;
+
+  bool categoryEnabled(bool category) => all && category;
+
+  bool isQuietAt(DateTime t) {
+    if (!quietEnabled || quietStartMin == quietEndMin) return false;
+    final int mins = t.hour * 60 + t.minute;
+    if (quietStartMin < quietEndMin) {
+      return mins >= quietStartMin && mins < quietEndMin;
+    }
+    return mins >= quietStartMin || mins < quietEndMin;
+  }
+
+  NotificationPrefs copyWith({
+    bool? all,
+    bool? nearby,
+    bool? savedEnding,
+    bool? followedShops,
+    bool? couponReminders,
+    bool? reportUpdates,
+    bool? quietEnabled,
+    int? quietStartMin,
+    int? quietEndMin,
+  }) => NotificationPrefs(
+    all: all ?? this.all,
+    nearby: nearby ?? this.nearby,
+    savedEnding: savedEnding ?? this.savedEnding,
+    followedShops: followedShops ?? this.followedShops,
+    couponReminders: couponReminders ?? this.couponReminders,
+    reportUpdates: reportUpdates ?? this.reportUpdates,
+    quietEnabled: quietEnabled ?? this.quietEnabled,
+    quietStartMin: quietStartMin ?? this.quietStartMin,
+    quietEndMin: quietEndMin ?? this.quietEndMin,
+  );
+
+  Map<String, dynamic> toMap() => <String, dynamic>{
+    'all': all,
+    'nearby': nearby,
+    'savedEnding': savedEnding,
+    'followedShops': followedShops,
+    'couponReminders': couponReminders,
+    'reportUpdates': reportUpdates,
+    'quietEnabled': quietEnabled,
+    'quietStartMin': quietStartMin,
+    'quietEndMin': quietEndMin,
+  };
+
+  factory NotificationPrefs.fromMap(Map<String, dynamic>? map) {
+    if (map == null) return const NotificationPrefs();
+    bool b(String k, bool dflt) => map[k] is bool ? map[k] as bool : dflt;
+    int i(String k, int dflt) => map[k] is num ? (map[k] as num).toInt() : dflt;
+    return NotificationPrefs(
+      all: b('all', true),
+      nearby: b('nearby', true),
+      savedEnding: b('savedEnding', true),
+      followedShops: b('followedShops', true),
+      couponReminders: b('couponReminders', true),
+      reportUpdates: b('reportUpdates', false),
+      quietEnabled: b('quietEnabled', true),
+      quietStartMin: i('quietStartMin', 22 * 60),
+      quietEndMin: i('quietEndMin', 8 * 60),
+    );
+  }
+}
+
+/// One shop-confirmed redemption (`redemptions/{id}` — written by
+/// the merchant's scanner). [value] is the discount as the shop
+/// stated it ("₹80", "₹80 off"); null when they stated none.
+class RedemptionRecord {
+  const RedemptionRecord({
+    required this.id,
+    required this.code,
+    required this.shopUid,
+    required this.shopName,
+    required this.offerId,
+    required this.offerTitle,
+    this.discountLabel,
+    this.value,
+    this.note,
+    this.at,
+  });
+
+  final String id;
+  final String code;
+  final String shopUid;
+  final String shopName;
+  final String offerId;
+  final String offerTitle;
+  final String? discountLabel;
+  final String? value;
+  final String? note;
+  final DateTime? at;
+
+  static String _str(dynamic v) => v is String ? v : '';
+
+  static String? _maybe(dynamic v) =>
+      v is String && v.trim().isNotEmpty ? v.trim() : null;
+
+  factory RedemptionRecord.fromDoc(String id, Map<String, dynamic> data) {
+    DateTime? at;
+    final dynamic raw = data['at'];
+    if (raw is Timestamp) at = raw.toDate();
+    return RedemptionRecord(
+      id: id,
+      code: _str(data['code']),
+      shopUid: _str(data['shopUid']),
+      shopName: _str(data['shopName']),
+      offerId: _str(data['offerId']),
+      offerTitle: _str(data['offerTitle']),
+      discountLabel: _maybe(data['discountLabel']),
+      value: _maybe(data['value']),
+      note: _maybe(data['note']),
+      at: at,
+    );
+  }
+}
+
+/// One followed shop from `follows/{uid}/shops/{shopUid}` (the
+/// customer's own index; shop fields denormalised at follow time).
+class FollowingShop {
+  const FollowingShop({
+    required this.shopUid,
+    required this.shopName,
+    this.category,
+    this.photoUrl,
+  });
+
+  final String shopUid;
+  final String shopName;
+  final String? category;
+  final String? photoUrl;
+}
+
+/// First rupee amount in [text] ("₹80 off" → 80), or null when the
+/// text states no numeric value ("free", "buy 1 get 1").
+int? parseRupeeAmount(String? text) {
+  if (text == null) return null;
+  final Match? m = RegExp(r'₹\s*([\d,]+)').firstMatch(text);
+  if (m == null) return null;
+  return int.tryParse(m.group(1)!.replaceAll(',', ''));
+}
+
 /// Owns the live feed + saved-offers subscriptions and the anonymous
 /// customer identity. Construct once (HomeScreen does); call [dispose].
 class NearZoopDataService {
@@ -383,6 +716,39 @@ class NearZoopDataService {
       });
     } catch (_) {
       return Stream<String?>.value(null);
+    }
+  }
+
+  /// The `userType` flag for a `users/{uid}` doc: preserves any
+  /// existing role ('business' is admin-set when a shop verifies),
+  /// otherwise the account's default — 'user'.
+  static String resolveUserTypeFlag(Object? existing) =>
+      existing is String && existing.isNotEmpty ? existing : 'user';
+
+  /// Ensures the signed-in (non-anonymous) account carries
+  /// `userType: 'user'` on `users/{uid}` — stamped when a new
+  /// account is created (phone sign-in, including anonymous →
+  /// phone linking, which Firebase doesn't flag as a new user) and
+  /// backfilled for older accounts missing it. Never overwrites an
+  /// existing role. Best-effort: returns the flag, or null when
+  /// signed out/anonymous/unavailable.
+  Future<String?> ensureUserType() async {
+    try {
+      final User? u = _auth.currentUser;
+      if (u == null || u.isAnonymous) return null;
+      _uid = u.uid;
+      final DocumentReference<Map<String, dynamic>> ref = _firestore
+          .collection('users')
+          .doc(u.uid);
+      final DocumentSnapshot<Map<String, dynamic>> snap = await ref.get();
+      final String flag = resolveUserTypeFlag(snap.data()?['userType']);
+      if (snap.data()?['userType'] == flag) return flag;
+      await ref.set(<String, dynamic>{
+        'userType': flag,
+      }, SetOptions(merge: true));
+      return flag;
+    } catch (_) {
+      return null;
     }
   }
 
@@ -424,6 +790,50 @@ class NearZoopDataService {
     }
   }
 
+  /// Live notification prefs from `users/{uid}.profile`, falling
+  /// back to design defaults while signed out / on error. Streams
+  /// for anonymous uids too (per-device install identity).
+  Stream<NotificationPrefs> watchNotificationPrefs() async* {
+    try {
+      await for (final User? u in _auth.authStateChanges()) {
+        final String? uid = u?.uid ?? _uid;
+        if (uid == null) {
+          yield const NotificationPrefs();
+          continue;
+        }
+        _uid = uid;
+        yield* _firestore.collection('users').doc(uid).snapshots().map((
+          DocumentSnapshot<Map<String, dynamic>> snap,
+        ) {
+          if (!snap.exists) return const NotificationPrefs();
+          final dynamic profile = snap.data()?['profile'];
+          if (profile is! Map<String, dynamic>) {
+            return const NotificationPrefs();
+          }
+          final dynamic prefs = profile['notificationPrefs'];
+          return prefs is Map<String, dynamic>
+              ? NotificationPrefs.fromMap(prefs)
+              : const NotificationPrefs();
+        });
+      }
+    } catch (_) {
+      yield const NotificationPrefs();
+    }
+  }
+
+  /// Persists notification prefs into `users/{uid}.profile`
+  /// (merge — other profile fields are never clobbered).
+  Future<void> saveNotificationPrefs(NotificationPrefs prefs) async {
+    final String? uid = _auth.currentUser?.uid ?? _uid;
+    if (uid == null) throw StateError('No signed-in user to save for.');
+    await _firestore.collection('users').doc(uid).set(<String, dynamic>{
+      'profile': <String, dynamic>{
+        'notificationPrefs': prefs.toMap(),
+        'stampMs': DateTime.now().millisecondsSinceEpoch,
+      },
+    }, SetOptions(merge: true));
+  }
+
   /// Merges editable fields into `users/{uid}.profile` (creating the
   /// doc if missing). Only non-null arguments are written, so unset
   /// fields are never clobbered; pass '' to clear email/photoUrl.
@@ -457,7 +867,11 @@ class NearZoopDataService {
     }
     final Reference ref = _storage.ref('users/$uid/profile/avatar.jpg');
     await ref.putData(bytes, SettableMetadata(contentType: contentType));
-    return ref.getDownloadURL();
+    final String url = await ref.getDownloadURL();
+    // The download URL is stable across re-uploads — evict the cached
+    // copy so the new picture shows immediately everywhere.
+    await evictCachedImage(url);
+    return url;
   }
 
   /// Signs in anonymously if needed (idempotent; the uid persists per
@@ -665,6 +1079,466 @@ class NearZoopDataService {
     } catch (_) {
       return null;
     }
+  }
+
+  /// The code of this user's existing coupon for [offerId], if any
+  /// (single-field query, filtered client-side — same as the web).
+  /// Null when none exists. Throws on failure so the UI doesn't
+  /// blindly double-claim.
+  Future<String?> findMyCouponCode(String offerId) async {
+    final String? customerUid = _auth.currentUser?.uid ?? _uid;
+    if (customerUid == null) return null;
+    final QuerySnapshot<Map<String, dynamic>> snap = await _firestore
+        .collection('coupons')
+        .where('customerUid', isEqualTo: customerUid)
+        .get();
+    for (final QueryDocumentSnapshot<Map<String, dynamic>> doc in snap.docs) {
+      if (doc.data()['offerId'] == offerId) return doc.id;
+    }
+    return null;
+  }
+
+  /// The scanner's single lookup seam — by code, or nothing (the
+  /// web's `lookupCoupon`). The pass screen uses this/stream below so
+  /// the shown coupon is always the server doc, never local state.
+  Future<CouponRecord?> fetchCoupon(String code) async {
+    try {
+      final DocumentSnapshot<Map<String, dynamic>> snap = await _firestore
+          .collection('coupons')
+          .doc(code)
+          .get();
+      if (!snap.exists) return null;
+      return CouponRecord.fromDoc(code, snap.data() ?? <String, dynamic>{});
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Live coupon doc by code — the pass re-renders the moment the
+  /// shop scans it (used) or withdraws it (revoked). Emits null when
+  /// the doc doesn't exist; errors surface so the UI can fall back to
+  /// its last cached server snapshot (the offline design).
+  Stream<CouponRecord?> watchCoupon(String code) {
+    return _firestore
+        .collection('coupons')
+        .doc(code)
+        .snapshots()
+        .map(
+          (DocumentSnapshot<Map<String, dynamic>> snap) => snap.exists
+              ? CouponRecord.fromDoc(code, snap.data() ?? <String, dynamic>{})
+              : null,
+        );
+  }
+
+  /// This user's coupon record for [offerId] (full doc, not just the
+  /// code) — backs the already-claimed sheet's "Open my coupon".
+  Future<CouponRecord?> findMyCoupon(String offerId) async {
+    final String? customerUid = _auth.currentUser?.uid ?? _uid;
+    if (customerUid == null) return null;
+    final QuerySnapshot<Map<String, dynamic>> snap = await _firestore
+        .collection('coupons')
+        .where('customerUid', isEqualTo: customerUid)
+        .get();
+    for (final QueryDocumentSnapshot<Map<String, dynamic>> doc in snap.docs) {
+      if (doc.data()['offerId'] == offerId) {
+        return CouponRecord.fromDoc(doc.id, doc.data());
+      }
+    }
+    return null;
+  }
+
+  /// All coupons this user claimed, newest claim first (the web's
+  /// `listMyCoupons`, streamed). Guests (anonymous) get [].
+  Stream<List<CouponRecord>> watchMyCoupons() async* {
+    try {
+      await for (final User? u in _auth.authStateChanges()) {
+        if (u == null || u.isAnonymous) {
+          yield <CouponRecord>[];
+          continue;
+        }
+        _uid = u.uid;
+        yield* _firestore
+            .collection('coupons')
+            .where('customerUid', isEqualTo: u.uid)
+            .snapshots()
+            .map((QuerySnapshot<Map<String, dynamic>> snap) {
+              final List<CouponRecord> list =
+                  snap.docs
+                      .map(
+                        (QueryDocumentSnapshot<Map<String, dynamic>> doc) =>
+                            CouponRecord.fromDoc(doc.id, doc.data()),
+                      )
+                      .toList()
+                    ..sort(
+                      (CouponRecord a, CouponRecord b) =>
+                          b.claimedAt.compareTo(a.claimedAt),
+                    );
+              return list;
+            });
+      }
+    } catch (_) {
+      yield <CouponRecord>[];
+    }
+  }
+
+  /// Shop-confirmed redemptions for this user, newest first.
+  Stream<List<RedemptionRecord>> watchMyRedemptions() async* {
+    try {
+      await for (final User? u in _auth.authStateChanges()) {
+        if (u == null || u.isAnonymous) {
+          yield <RedemptionRecord>[];
+          continue;
+        }
+        _uid = u.uid;
+        yield* _firestore
+            .collection('redemptions')
+            .where('customerUid', isEqualTo: u.uid)
+            .limit(100)
+            .snapshots()
+            .map((QuerySnapshot<Map<String, dynamic>> snap) {
+              final List<RedemptionRecord> list =
+                  snap.docs
+                      .map(
+                        (QueryDocumentSnapshot<Map<String, dynamic>> doc) =>
+                            RedemptionRecord.fromDoc(doc.id, doc.data()),
+                      )
+                      .toList()
+                    ..sort(
+                      (RedemptionRecord a, RedemptionRecord b) =>
+                          (b.at?.millisecondsSinceEpoch ?? 0).compareTo(
+                            a.at?.millisecondsSinceEpoch ?? 0,
+                          ),
+                    );
+              return list;
+            });
+      }
+    } catch (_) {
+      yield <RedemptionRecord>[];
+    }
+  }
+
+  /// Files a customer report on an offer — the web's `saveReport`
+  /// batch verbatim: the report under the shop plus its paired
+  /// "New customer report" inbox doc (same id; the rules pin the
+  /// pair). Returns the report doc id.
+  Future<String> submitReport({
+    required String shopUid,
+    required String offerId,
+    required String offerTitle,
+    required String reason,
+    String note = '',
+  }) async {
+    final String title = offerTitle.trim().isEmpty
+        ? 'Untitled offer'
+        : offerTitle.trim();
+    final DocumentReference<Map<String, dynamic>> reportRef = _firestore
+        .collection('shops')
+        .doc(shopUid)
+        .collection('reports')
+        .doc();
+    final WriteBatch batch = _firestore.batch();
+    batch.set(reportRef, <String, dynamic>{
+      'offerId': offerId,
+      'offerTitle': title,
+      'reason': reason,
+      'note': note.trim(),
+      'status': 'open',
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+    batch.set(
+      _firestore
+          .collection('shops')
+          .doc(shopUid)
+          .collection('notifications')
+          .doc(reportRef.id),
+      <String, dynamic>{
+        'kind': 'report',
+        'title': 'New customer report',
+        'body': '$reason · $title',
+        'at': FieldValue.serverTimestamp(),
+        'read': false,
+      },
+    );
+    await batch.commit();
+    return reportRef.id;
+  }
+
+  /// Reports a redemption the shop never confirmed
+  /// (`redemption_reports` — customer files, shop resolves).
+  Future<void> reportMissingRedemption({
+    required String shopUid,
+    required String shopName,
+    required String offerTitle,
+    String offerId = '',
+    String code = '',
+    String note = '',
+  }) async {
+    final String? uid = _auth.currentUser?.uid ?? _uid;
+    if (uid == null) throw StateError('Sign in to report this.');
+    await _firestore.collection('redemption_reports').add(<String, dynamic>{
+      'customerUid': uid,
+      'shopUid': shopUid,
+      'shopName': shopName,
+      'offerId': offerId,
+      'offerTitle': offerTitle,
+      'code': code,
+      'note': note.trim(),
+      'status': 'open',
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+  }
+
+  /// Sends a support message (`supportRequests/{id}`). Returns the
+  /// human ref, e.g. `NZ-20418`.
+  Future<String> submitSupportRequest({
+    required String message,
+    String appVersion = '',
+    String platformLabel = '',
+  }) async {
+    final String? uid = _auth.currentUser?.uid ?? _uid;
+    if (uid == null) throw StateError('Sign in to contact support.');
+    final DocumentReference<Map<String, dynamic>> ref = _firestore
+        .collection('supportRequests')
+        .doc();
+    await ref.set(<String, dynamic>{
+      'customerUid': uid,
+      'message': message.trim(),
+      'appVersion': appVersion,
+      'platform': platformLabel,
+      'status': 'open',
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+    final String digits = ref.id.replaceAll(RegExp(r'[^0-9]'), '');
+    final String tail = digits.length >= 5
+        ? digits.substring(digits.length - 5)
+        : digits.padLeft(5, '0');
+    return 'NZ-$tail';
+  }
+
+  /// Shops this user follows (`follows/{uid}/shops`), live.
+  Stream<List<FollowingShop>> watchFollowing() async* {
+    try {
+      await for (final User? u in _auth.authStateChanges()) {
+        if (u == null || u.isAnonymous) {
+          yield <FollowingShop>[];
+          continue;
+        }
+        _uid = u.uid;
+        yield* _firestore
+            .collection('follows')
+            .doc(u.uid)
+            .collection('shops')
+            .snapshots()
+            .map((QuerySnapshot<Map<String, dynamic>> snap) {
+              return snap.docs.map((
+                QueryDocumentSnapshot<Map<String, dynamic>> doc,
+              ) {
+                final Map<String, dynamic> d = doc.data();
+                return FollowingShop(
+                  shopUid: doc.id,
+                  shopName:
+                      (d['shopName'] as String?)?.trim().isNotEmpty == true
+                      ? (d['shopName'] as String).trim()
+                      : 'Shop',
+                  category: d['shopCategory'] as String?,
+                  photoUrl: d['shopPhotoUrl'] as String?,
+                );
+              }).toList();
+            });
+      }
+    } catch (_) {
+      yield <FollowingShop>[];
+    }
+  }
+
+  /// Follows a shop — both indexes in one batch (the web's
+  /// `followShop`): the customer's row and the shop's follower row
+  /// (which is what lets `notify-followers` fan out to this user).
+  Future<void> followShop({
+    required String shopUid,
+    required String shopName,
+    String? category,
+    String? photoUrl,
+  }) async {
+    final String? uid = _auth.currentUser?.uid ?? _uid;
+    if (uid == null) throw StateError('Sign in to follow shops.');
+    final WriteBatch batch = _firestore.batch();
+    batch.set(
+      _firestore
+          .collection('follows')
+          .doc(uid)
+          .collection('shops')
+          .doc(shopUid),
+      <String, dynamic>{
+        'followedAt': FieldValue.serverTimestamp(),
+        'shopName': shopName,
+        if (category != null && category.isNotEmpty) 'shopCategory': category,
+        if (photoUrl != null && photoUrl.isNotEmpty) 'shopPhotoUrl': photoUrl,
+      },
+    );
+    batch.set(
+      _firestore
+          .collection('shops')
+          .doc(shopUid)
+          .collection('followers')
+          .doc(uid),
+      <String, dynamic>{'followedAt': FieldValue.serverTimestamp()},
+    );
+    await batch.commit();
+  }
+
+  /// Unfollows a shop — both index rows in one batch.
+  Future<void> unfollowShop(String shopUid) async {
+    final String? uid = _auth.currentUser?.uid ?? _uid;
+    if (uid == null) return;
+    final WriteBatch batch = _firestore.batch();
+    batch.delete(
+      _firestore
+          .collection('follows')
+          .doc(uid)
+          .collection('shops')
+          .doc(shopUid),
+    );
+    batch.delete(
+      _firestore
+          .collection('shops')
+          .doc(shopUid)
+          .collection('followers')
+          .doc(uid),
+    );
+    await batch.commit();
+  }
+
+  /// Requests account deletion (design: OTP-confirmed, completes
+  /// within 30 days): stamps `profile.deletionRequestedAt` + ref on
+  /// the user doc, signs out, and returns the `DEL-xxxx` ref. The
+  /// irreversible purge itself runs server-side (Admin SDK) — the
+  /// rules forbid client deletes on `users/{uid}`.
+  Future<String> requestAccountDeletion() async {
+    final String? uid = _auth.currentUser?.uid ?? _uid;
+    if (uid == null) throw StateError('Sign in to delete your account.');
+    final String digits = uid.hashCode.abs().toString();
+    final String ref =
+        'DEL-${digits.substring(0, digits.length < 4 ? digits.length : 4).padLeft(4, '0')}';
+    await _firestore.collection('users').doc(uid).set(<String, dynamic>{
+      'profile': <String, dynamic>{
+        'deletionRequestedAt': DateTime.now().toUtc().toIso8601String(),
+        'deletionRef': ref,
+        'stampMs': DateTime.now().millisecondsSinceEpoch,
+      },
+    }, SetOptions(merge: true));
+    _uid = null;
+    await _auth.signOut();
+    return ref;
+  }
+
+  /// Counts one offer view — the web's `countOfferView` verbatim:
+  /// a raw event doc in `shops/{uid}/views` (day + weekday-hour
+  /// buckets the merchant insights aggregate) plus the lifetime
+  /// `views` +1 on the offer doc (the rules allow exactly that
+  /// public increment). Fire-and-forget: a failed counter must
+  /// never break the visitor's screen.
+  void countOfferView(String shopUid, String offerId) {
+    if (shopUid.isEmpty || offerId.isEmpty) return;
+    final DateTime now = DateTime.now();
+    final String day =
+        '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+    const List<String> weekdays = <String>[
+      'Sun',
+      'Mon',
+      'Tue',
+      'Wed',
+      'Thu',
+      'Fri',
+      'Sat',
+    ];
+    final String hour = '${weekdays[now.weekday % 7]}-${now.hour}';
+    final FirebaseFirestore db = _firestore;
+    unawaited(
+      db
+          .collection('shops')
+          .doc(shopUid)
+          .collection('views')
+          .add(<String, dynamic>{
+            'offerId': offerId,
+            'day': day,
+            'hour': hour,
+            'at': FieldValue.serverTimestamp(),
+          })
+          .then((_) {})
+          .catchError((Object _) {}),
+    );
+    unawaited(
+      db
+          .collection('shops')
+          .doc(shopUid)
+          .collection('offers')
+          .doc(offerId)
+          .update(<String, dynamic>{'views': FieldValue.increment(1)})
+          .then((_) {})
+          .catchError((Object _) {}),
+    );
+  }
+
+  /// Live inbox for the signed-in user, newest first, capped at 50
+  /// (the web's `watchCustomerNotifications`). Empty while a guest
+  /// (anonymous) or on error — an inbox only exists behind an account.
+  Stream<List<CustomerNotification>> watchCustomerNotifications() async* {
+    try {
+      await for (final User? u in _auth.authStateChanges()) {
+        if (u == null || u.isAnonymous) {
+          yield <CustomerNotification>[];
+          continue;
+        }
+        _uid = u.uid;
+        yield* _firestore
+            .collection('customerNotifications')
+            .doc(u.uid)
+            .collection('items')
+            .orderBy('at', descending: true)
+            .limit(50)
+            .snapshots()
+            .map(
+              (QuerySnapshot<Map<String, dynamic>> snap) => snap.docs
+                  .map(
+                    (QueryDocumentSnapshot<Map<String, dynamic>> doc) =>
+                        CustomerNotification.fromDoc(doc.id, doc.data()),
+                  )
+                  .toList(),
+            );
+      }
+    } catch (_) {
+      yield <CustomerNotification>[];
+    }
+  }
+
+  /// Live unread count for the bell badge (the web's
+  /// `watchCustomerNotificationsUnread`).
+  Stream<int> watchUnreadNotificationCount() =>
+      watchCustomerNotifications().map(
+        (List<CustomerNotification> items) =>
+            items.where((CustomerNotification n) => !n.read).length,
+      );
+
+  /// Marks inbox items read — the only write the rules allow on
+  /// `customerNotifications` items (`read` diff only), batched like
+  /// the web's `markCustomerNotificationsRead`.
+  Future<void> markCustomerNotificationsRead(List<String> ids) async {
+    if (ids.isEmpty) return;
+    final String? uid = _auth.currentUser?.uid ?? _uid;
+    if (uid == null) throw StateError('No signed-in user to update.');
+    final WriteBatch batch = _firestore.batch();
+    for (final String id in ids) {
+      batch.update(
+        _firestore
+            .collection('customerNotifications')
+            .doc(uid)
+            .collection('items')
+            .doc(id),
+        <String, dynamic>{'read': true},
+      );
+    }
+    await batch.commit();
   }
 
   Future<void> signOut() async {

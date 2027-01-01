@@ -141,10 +141,10 @@ class _NearZoopMapState extends State<NearZoopMap> {
   /// Drawn at 3x, rendered at logical size (see BitmapDescriptor.bytes).
   Future<BitmapDescriptor> _createPinIcon(String label, bool selected) async {
     const double scale = 3;
-    const double fontSize = 13;
-    const double padX = 11;
-    const double padY = 6;
-    const double tailH = 9;
+    const double fontSize = 17;
+    const double padX = 16;
+    const double padY = 9;
+    const double tailH = 12;
     final Color bg = selected ? const Color(0xFFFFC631) : Colors.white;
     const Color ink = Color(0xFF1B1A17);
 
@@ -323,13 +323,49 @@ class _NearZoopMapState extends State<NearZoopMap> {
     final bool reduceMotion =
         MediaQuery.maybeOf(context)?.disableAnimations ?? false;
     if (!reduceMotion && _ringTimer == null) {
-      _ringTimer = Timer.periodic(const Duration(milliseconds: 50), (_) {
+      _ringTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
         if (!mounted) return;
         setState(() {
-          _ringPhase = (_ringPhase + 0.05236) % (2 * math.pi);
+          // Slow march — a fast spin reads as noise on the map.
+          // 250 ms ticks keep the GoogleMap rebuild cheap.
+          _ringPhase = (_ringPhase + 0.02) % (2 * math.pi);
+          _cachedPolylines = null;
         });
       });
     }
+  }
+
+  /// Cached polyline set — rebuilt only when the phase/center
+  /// changes, so the platform view isn't handed a new set identity
+  /// every frame.
+  Set<Polyline>? _cachedPolylines;
+  LatLng? _cachedRingCenter;
+  double? _cachedRingRadius;
+
+  Set<Polyline> _ringPolylines(LatLng center) {
+    if (_cachedPolylines != null &&
+        _cachedRingCenter == center &&
+        _cachedRingRadius == widget.radiusKm) {
+      return _cachedPolylines!;
+    }
+    final Set<Polyline> set = <Polyline>{
+      Polyline(
+        polylineId: _radiusPolylineId,
+        points: _ringPoints(center),
+        // Thin, soft dots — fat hard-red dots read as a
+        // fence around the map instead of a boundary hint.
+        color: const Color(0xFFF2664D).withValues(alpha: 0.9),
+        width: 3,
+        patterns: const <PatternItem>[PatternItem.dot],
+        jointType: JointType.round,
+        startCap: Cap.roundCap,
+        endCap: Cap.roundCap,
+      ),
+    };
+    _cachedRingCenter = center;
+    _cachedRingRadius = widget.radiusKm;
+    _cachedPolylines = set;
+    return set;
   }
 
   /// Points around the radius circle, rotated by [_ringPhase] so the
@@ -462,18 +498,7 @@ class _NearZoopMapState extends State<NearZoopMap> {
           tiltGesturesEnabled: widget.interactive,
           // Radius ring as a dotted polyline (Google Circle has no
           // dash pattern); rotating the points spins the dots.
-          polylines: <Polyline>{
-            Polyline(
-              polylineId: _radiusPolylineId,
-              points: _ringPoints(circleCenter),
-              color: const Color(0xFFFB4B32),
-              width: 5,
-              patterns: const <PatternItem>[PatternItem.dot],
-              jointType: JointType.round,
-              startCap: Cap.roundCap,
-              endCap: Cap.roundCap,
-            ),
-          },
+          polylines: _ringPolylines(circleCenter),
           markers: <Marker>{
             if (widget.fix != null && _dotIcon != null)
               Marker(

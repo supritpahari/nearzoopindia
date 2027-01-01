@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'data_service.dart';
 import 'sign_in_screen.dart';
+import 'widgets/cached_app_image.dart';
 import 'widgets/tap_feedback.dart';
 
 const Color _kCream = Color(0xFFFFF4E0);
@@ -216,16 +217,12 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                                   fit: BoxFit.cover,
                                 )
                               : (widget.initialPhotoUrl.isNotEmpty
-                                    ? Image.network(
-                                        widget.initialPhotoUrl,
+                                    ? CachedAppImage(
+                                        url: widget.initialPhotoUrl,
                                         width: 104 * u,
                                         height: 104 * u,
                                         fit: BoxFit.cover,
-                                        errorBuilder: (
-                                          context,
-                                          error,
-                                          stackTrace,
-                                        ) => _avatarInitial(u),
+                                        errorWidget: _avatarInitial(u),
                                       )
                                     : _avatarInitial(u)),
                         ),

@@ -1,3 +1,5 @@
+import 'src/analytics.dart';
+
 import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
@@ -70,6 +72,7 @@ class _PinDropScreenState extends State<PinDropScreen> {
   @override
   void initState() {
     super.initState();
+    trackScreen('pin_drop');
     _target = widget.initialFix;
     _loadPinIcon();
     _reverseGeocode(_target);

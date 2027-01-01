@@ -5,6 +5,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'home_screen.dart';
+import 'src/analytics.dart';
+import 'sign_in_screen.dart';
 import 'widgets/tap_feedback.dart';
 
 const Color _kInk = Color(0xFF1B1A17);
@@ -243,6 +245,10 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   void _applyQuery(String raw, {bool remember = false}) {
+    track('search_performed', <String, Object?>{
+      'query_length': raw.trim().length,
+      'scope': _allAreas ? 'all' : 'radius',
+    });
     if (remember) _remember(raw);
     _controller.value = TextEditingValue(
       text: raw,
@@ -648,46 +654,183 @@ class _SearchScreenState extends State<SearchScreen> {
 
   // ------------------------------------------------------------- results --
 
+  /// Closest real term (category or shop name from the catalogue) to
+  /// the query by edit distance, within a forgiving threshold — or
+  /// null when nothing is genuinely close.
+  String? get _suggestion {
+    final String q = _query.trim().toLowerCase();
+    if (q.isEmpty) return null;
+    final Set<String> candidates = <String>{
+      for (final HomeOffer o in _catalogue)
+        if (!o.expired) ...<String>[o.category, o.shopName],
+    };
+    String? best;
+    int bestDistance = 1 << 30;
+    for (final String c in candidates) {
+      final int d = _levenshtein(q, c.toLowerCase());
+      if (d < bestDistance) {
+        bestDistance = d;
+        best = c;
+      }
+    }
+    final int threshold = (q.length ~/ 3) + 2;
+    return bestDistance <= threshold ? best : null;
+  }
+
+  /// Designed no-results state: tilted yellow "?" tile, Nothing-for
+  /// heading, scope-aware body, optional did-you-mean, widen-search
+  /// CTA, and Browse categories back to the idle state.
+  Widget _noResults(double u) {
+    final String query = _query.trim();
+    final String body = _allAreas
+        ? 'No active offers or shops matched anywhere.'
+        : widget.locality.isNotEmpty
+        ? 'No active offers or shops matched within '
+              '$_radiusLabel of ${widget.locality}.'
+        : 'No active offers or shops matched within $_radiusLabel.';
+    final String? suggestion = _suggestion;
+    return ListView(
+      padding: EdgeInsets.fromLTRB(20 * u, 24 * u, 20 * u, 24 * u),
+      children: <Widget>[
+        Align(
+          alignment: Alignment.centerLeft,
+          child: Transform.rotate(
+            angle: -0.06,
+            child: Container(
+              width: 112 * u,
+              height: 112 * u,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFC631),
+                borderRadius: BorderRadius.circular(24 * u),
+                border: Border.all(color: _kInk, width: 2 * u),
+                boxShadow: <BoxShadow>[
+                  BoxShadow(
+                    color: _kInk,
+                    offset: Offset(3 * u, 3 * u),
+                    blurRadius: 0,
+                  ),
+                ],
+              ),
+              child: Text(
+                '?',
+                style: TextStyle(
+                  fontFamily: 'Inter',
+                  fontWeight: FontWeight.w900,
+                  fontSize: 48 * u,
+                  color: _kInk,
+                ),
+              ),
+            ),
+          ),
+        ),
+        SizedBox(height: 22 * u),
+        Text(
+          'Nothing for “$query”.',
+          style: TextStyle(
+            fontFamily: 'Inter',
+            fontWeight: FontWeight.w900,
+            fontSize: 30 * u,
+            height: 1.12,
+            letterSpacing: -0.5 * u,
+            color: _kInk,
+          ),
+        ),
+        SizedBox(height: 10 * u),
+        Text(
+          body,
+          style: TextStyle(
+            fontFamily: 'Inter',
+            fontWeight: FontWeight.w400,
+            fontSize: 15 * u,
+            height: 1.4,
+            color: _kMuted,
+          ),
+        ),
+        if (suggestion != null) ...<Widget>[
+          SizedBox(height: 16 * u),
+          Row(
+            children: <Widget>[
+              Text(
+                'Did you mean ',
+                style: TextStyle(
+                  fontFamily: 'Inter',
+                  fontWeight: FontWeight.w500,
+                  fontSize: 15 * u,
+                  color: _kMuted,
+                ),
+              ),
+              TapFeedback.link(
+                animate: false,
+                onTap: () => _applyQuery(suggestion, remember: true),
+                child: Text(
+                  suggestion,
+                  style: TextStyle(
+                    fontFamily: 'Inter',
+                    fontWeight: FontWeight.w800,
+                    fontSize: 15 * u,
+                    color: _kInk,
+                    decoration: TextDecoration.underline,
+                  ),
+                ),
+              ),
+              Text(
+                '?',
+                style: TextStyle(
+                  fontFamily: 'Inter',
+                  fontWeight: FontWeight.w500,
+                  fontSize: 15 * u,
+                  color: _kMuted,
+                ),
+              ),
+            ],
+          ),
+        ],
+        if (!_allAreas) ...<Widget>[
+          SizedBox(height: 18 * u),
+          SignInCta(
+            label: 'Search everywhere',
+            onTap: () => setState(() => _allAreas = true),
+            filled: false,
+            icon: Icons.language,
+            width: double.infinity,
+            height: 54 * u,
+            fontSize: 16 * u,
+          ),
+        ],
+        SizedBox(height: 18 * u),
+        Center(
+          child: TapFeedback.link(
+            onTap: _clearQuery,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Icon(Icons.grid_view, size: 18 * u, color: _kInk),
+                SizedBox(width: 8 * u),
+                Text(
+                  'Browse categories',
+                  style: TextStyle(
+                    fontFamily: 'Inter',
+                    fontWeight: FontWeight.w800,
+                    fontSize: 15 * u,
+                    color: _kInk,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _results(double u) {
     final String q = _query.trim().toLowerCase();
     final List<_ShopHit> shops = _shopsFor(q);
     final List<HomeOffer> offers = _resultsFor(q);
 
     if (shops.isEmpty && offers.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: EdgeInsets.all(24 * u),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Icon(Icons.search_off, size: 40 * u, color: _kMuted),
-              SizedBox(height: 12 * u),
-              Text(
-                'No matches for “${_query.trim()}”',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontFamily: 'Inter',
-                  fontWeight: FontWeight.w800,
-                  fontSize: 16 * u,
-                  color: _kInk,
-                ),
-              ),
-              SizedBox(height: 6 * u),
-              Text(
-                _allAreas
-                    ? 'Try a different spelling, or clear the search.'
-                    : 'Try “Search everywhere” above, or a different spelling.',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontFamily: 'Inter',
-                  fontSize: 14 * u,
-                  color: _kMuted,
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
+      return _noResults(u);
     }
 
     return ListView(
@@ -795,4 +938,29 @@ class _SearchScreenState extends State<SearchScreen> {
       ),
     );
   }
+}
+
+/// Classic Levenshtein edit distance (insert/delete/substitute),
+/// used for the no-results "Did you mean" suggestion.
+int _levenshtein(String a, String b) {
+  if (a.isEmpty) return b.length;
+  if (b.isEmpty) return a.length;
+  List<int> prev = List<int>.generate(b.length + 1, (int j) => j);
+  List<int> curr = List<int>.filled(b.length + 1, 0);
+  for (int i = 1; i <= a.length; i++) {
+    curr[0] = i;
+    for (int j = 1; j <= b.length; j++) {
+      final int cost = a[i - 1] == b[j - 1] ? 0 : 1;
+      int best = prev[j] + 1; // delete
+      final int insert = curr[j - 1] + 1;
+      if (insert < best) best = insert;
+      final int substitute = prev[j - 1] + cost;
+      if (substitute < best) best = substitute;
+      curr[j] = best;
+    }
+    final List<int> tmp = prev;
+    prev = curr;
+    curr = tmp;
+  }
+  return prev[b.length];
 }

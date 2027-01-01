@@ -1,3 +1,5 @@
+import 'src/analytics.dart';
+
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -87,6 +89,7 @@ class _LocationSelectionScreenState extends State<LocationSelectionScreen>
   @override
   void initState() {
     super.initState();
+    trackScreen('location_setup');
     _radiusKm = widget.initialRadiusKm;
     _fix = widget.initialFix;
     _bannerText = widget.initialBanner;

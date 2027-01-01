@@ -1,3 +1,5 @@
+import 'src/analytics.dart';
+
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -11,6 +13,8 @@ import 'home_screen.dart';
 import 'offer_detail_screen.dart';
 import 'phone_auth_service.dart';
 import 'sign_in_screen.dart';
+import 'src/recent_views_store.dart';
+import 'widgets/cached_app_image.dart';
 import 'widgets/tap_feedback.dart';
 
 const Color _kCream = Color(0xFFFFF4E0);
@@ -72,6 +76,7 @@ class _ShopDetailsScreenState extends State<ShopDetailsScreen> {
   String? get _category => _shop?.category ?? _seed.category;
   String? get _photo => _shop?.photoUrl ?? _seed.shopPhotoUrl;
   bool get _signedIn => (widget.signedInPhone ?? '').isNotEmpty;
+  bool _following = false;
 
   LatLng get _shopLatLng {
     final double? shopLat = _shop?.lat;
@@ -117,6 +122,15 @@ class _ShopDetailsScreenState extends State<ShopDetailsScreen> {
   @override
   void initState() {
     super.initState();
+    trackScreen('shop_details');
+    // Record for Recently viewed's Shops section.
+    unawaited(
+      recordShopView(
+        shopName: _seed.shopName,
+        seedOfferId: _seed.id,
+        distanceKm: _seed.distanceKm,
+      ),
+    );
     _loadShop();
   }
 
@@ -160,7 +174,7 @@ class _ShopDetailsScreenState extends State<ShopDetailsScreen> {
 
   Future<void> _follow() async {
     if (!_signedIn) {
-      await Navigator.of(context).push<bool>(
+      final bool? ok = await Navigator.of(context).push<bool>(
         MaterialPageRoute<bool>(
           builder: (_) => SignInScreen(
             phoneAuthService: widget.phoneAuthService,
@@ -170,9 +184,37 @@ class _ShopDetailsScreenState extends State<ShopDetailsScreen> {
           ),
         ),
       );
+      if (ok != true || !mounted) return;
+    }
+    if (_seed.shopUid.isEmpty) {
+      _snack('Following isn’t available for this shop yet.');
       return;
     }
-    _snack('Following shops is coming soon.');
+    try {
+      final NearZoopDataService service =
+          widget.dataService ?? NearZoopDataService();
+      if (_following) {
+        track('shop_unfollowed', <String, Object?>{'shop_uid': _seed.shopUid});
+        await service.unfollowShop(_seed.shopUid);
+        if (!mounted) return;
+        setState(() => _following = false);
+        _snack('Unfollowed $_shopName.');
+      } else {
+        track('shop_followed', <String, Object?>{'shop_uid': _seed.shopUid});
+        await service.followShop(
+          shopUid: _seed.shopUid,
+          shopName: _shopName,
+          category: _category,
+          photoUrl: _photo,
+        );
+        if (!mounted) return;
+        setState(() => _following = true);
+        _snack('Following $_shopName — we’ll tell you when it posts.');
+      }
+    } catch (_) {
+      if (!mounted) return;
+      _snack('Couldn’t update following. Try again.');
+    }
   }
 
   Future<void> _share() async {
@@ -204,6 +246,9 @@ class _ShopDetailsScreenState extends State<ShopDetailsScreen> {
           dataService: widget.dataService,
           phoneAuthService: widget.phoneAuthService,
           onOpenShop: null,
+          allOffers: widget.offers,
+          onOpenOffer: _openOffer,
+          onSeeActiveOffers: () => Navigator.of(context).pop(),
         ),
       ),
     );
@@ -355,11 +400,10 @@ class _ShopDetailsScreenState extends State<ShopDetailsScreen> {
         children: <Widget>[
           Positioned.fill(
             child: photo != null && photo.isNotEmpty
-                ? Image.network(
-                    photo,
+                ? CachedAppImage(
+                    url: photo,
                     fit: BoxFit.cover,
-                    errorBuilder: (context, error, stackTrace) =>
-                        const _StripesPainterWidget(),
+                    errorWidget: const _StripesPainterWidget(),
                   )
                 : const _StripesPainterWidget(),
           ),
@@ -544,8 +588,8 @@ class _ShopDetailsScreenState extends State<ShopDetailsScreen> {
         ),
         SizedBox(width: 10 * u),
         action(
-          icon: Icons.add,
-          label: 'Follow',
+          icon: _following ? Icons.check : Icons.add,
+          label: _following ? 'Following' : 'Follow',
           sub: 'Updates',
           orange: false,
           onTap: _follow,

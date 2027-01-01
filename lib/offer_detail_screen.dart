@@ -6,10 +6,17 @@ import 'package:flutter/services.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'package:share_plus/share_plus.dart';
+
+import 'coupon_pass_screen.dart';
 import 'data_service.dart';
 import 'home_screen.dart';
 import 'phone_auth_service.dart';
+import 'report_problem_screen.dart';
 import 'sign_in_screen.dart';
+import 'src/analytics.dart';
+import 'src/recent_views_store.dart';
+import 'widgets/cached_app_image.dart';
 import 'widgets/tap_feedback.dart';
 
 const Color _kCream = Color(0xFFFFF4E0);
@@ -44,6 +51,9 @@ class OfferDetailScreen extends StatefulWidget {
     this.dataService,
     this.phoneAuthService,
     this.onOpenShop,
+    this.allOffers = const <HomeOffer>[],
+    this.onSeeActiveOffers,
+    this.onOpenOffer,
   });
 
   final HomeOffer offer;
@@ -59,16 +69,56 @@ class OfferDetailScreen extends StatefulWidget {
   /// Tapping the shop card opens the Business details screen.
   final VoidCallback? onOpenShop;
 
+  /// Catalogue for "Still on nearby" (ended state) — the shop's
+  /// other live offers closest first.
+  final List<HomeOffer> allOffers;
+
+  /// "See active offers nearby" (ended state). When null the
+  /// button simply pops back to Home.
+  final VoidCallback? onSeeActiveOffers;
+
+  /// Still-on-nearby card tap (Home supplies its opener).
+  final ValueChanged<HomeOffer>? onOpenOffer;
+
   @override
   State<OfferDetailScreen> createState() => _OfferDetailScreenState();
 }
 
 class _OfferDetailScreenState extends State<OfferDetailScreen> {
   late bool _saved = widget.saved;
+
+  @override
+  void initState() {
+    super.initState();
+    // Record for Recently viewed (deduped, moved to front).
+    unawaited(recordOfferView(widget.offer.id));
+    // Product analytics mirror of the web's CustomerOffer open:
+    // GA event + the merchant's view counters (fire-and-forget).
+    trackScreen('offer_detail');
+    track('offer_viewed', <String, Object?>{
+      'offer_id': _rawOfferId,
+      'shop_uid': _offer.shopUid,
+      'category': _offer.category,
+      'redeem_kind': _kind,
+      'distance_bucket': Analytics.distanceBucket(_offer.distanceKm),
+      'expired': _offer.expired ? 1 : 0,
+    });
+    NearZoopDataService? service = widget.dataService;
+    if (service == null) {
+      try {
+        service = NearZoopDataService();
+      } catch (_) {
+        service = null;
+      }
+    }
+    service?.countOfferView(_offer.shopUid, _rawOfferId);
+  }
+
   bool _busy = false;
+  late bool _signedInNow = (widget.signedInPhone ?? '').isNotEmpty;
 
   HomeOffer get _offer => widget.offer;
-  bool get _signedIn => (widget.signedInPhone ?? '').isNotEmpty;
+  bool get _signedIn => _signedInNow;
   String get _kind => _offer.redeemKind ?? 'coupon';
 
   String get _distanceLabel => _offer.distanceKm < 1
@@ -108,20 +158,60 @@ class _OfferDetailScreenState extends State<OfferDetailScreen> {
 
   void _toggleSave() {
     setState(() => _saved = !_saved);
+    track(_saved ? 'offer_saved' : 'offer_unsaved', <String, Object?>{
+      'offer_id': _rawOfferId,
+      'shop_uid': _offer.shopUid,
+    });
     widget.onToggleSave?.call();
   }
 
   Future<void> _share() async {
-    // No share plugin yet: copy the offer line instead of faking a sheet.
-    final String text = '${_offer.title} at ${_offer.shopName} — via NearZoop';
-    await Clipboard.setData(ClipboardData(text: text));
-    if (!mounted) return;
-    _snack('Offer details copied.');
+    final String code = _offer.redeemCode ?? _rawOfferId.toLowerCase();
+    final String slug = code.replaceAll(RegExp(r'[^a-z0-9]+'), '');
+    final String text =
+        '${_offer.title} at ${_offer.shopName} — via NearZoop\n'
+        '${_offer.endsFullLabel != null ? 'Ends ${_offer.endsFullLabel} · ' : ''}nearzoop.in/o/$slug';
+    track('offer_shared', <String, Object?>{
+      'offer_id': _rawOfferId,
+      'shop_uid': _offer.shopUid,
+    });
+    try {
+      await SharePlus.instance.share(ShareParams(text: text));
+    } catch (_) {
+      await Clipboard.setData(ClipboardData(text: text));
+      if (!mounted) return;
+      _snack('Offer details copied.');
+    }
   }
 
+  Future<void> _openReport() async {
+    if (!_signedInNow) {
+      final bool? ok = await Navigator.of(context).push<bool>(
+        MaterialPageRoute<bool>(
+          builder: (_) => SignInScreen(
+            phoneAuthService: widget.phoneAuthService,
+            title: 'Sign in to report',
+            subtitle: 'Sign in to report a problem with this offer.',
+          ),
+        ),
+      );
+      if (!mounted || ok != true) return;
+      setState(() => _signedInNow = true);
+    }
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            ReportProblemScreen(offer: _offer, dataService: widget.dataService),
+      ),
+    );
+  }
+
+  /// Signs in if needed, checks for an existing coupon, shows the
+  /// confirm sheet, then claims. Already-claimed users get the
+  /// "already claimed" sheet instead of a second coupon.
   Future<void> _claim() async {
     if (_busy) return;
-    if (!_signedIn) {
+    if (!_signedInNow) {
       final bool? ok = await Navigator.of(context).push<bool>(
         MaterialPageRoute<bool>(
           builder: (_) => SignInScreen(
@@ -132,6 +222,7 @@ class _OfferDetailScreenState extends State<OfferDetailScreen> {
         ),
       );
       if (!mounted || ok != true) return;
+      setState(() => _signedInNow = true);
     }
     if (_offer.shopUid.isEmpty) {
       _snack('Claiming isn’t available for this offer yet.');
@@ -141,6 +232,16 @@ class _OfferDetailScreenState extends State<OfferDetailScreen> {
     try {
       final NearZoopDataService service =
           widget.dataService ?? NearZoopDataService();
+      final CouponRecord? existing = await service.findMyCoupon(_rawOfferId);
+      if (!mounted) return;
+      setState(() => _busy = false);
+      if (existing != null) {
+        await _showAlreadyClaimed(existing);
+        return;
+      }
+      final bool? confirmed = await _showClaimConfirmSheet();
+      if (!mounted || confirmed != true) return;
+      setState(() => _busy = true);
       final String code = await service.claimCoupon(
         shopUid: _offer.shopUid,
         shopName: _offer.shopName,
@@ -151,40 +252,24 @@ class _OfferDetailScreenState extends State<OfferDetailScreen> {
       );
       if (!mounted) return;
       setState(() => _busy = false);
-      await showDialog<void>(
-        context: context,
-        builder: (BuildContext dialogContext) => AlertDialog(
-          backgroundColor: _kCream,
-          title: const Text('Coupon claimed'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text(
-                'Show this code at ${_offer.shopName}:',
-                style: const TextStyle(color: _kMuted),
-              ),
-              const SizedBox(height: 12),
-              Center(
-                child: Text(
-                  code,
-                  style: const TextStyle(
-                    fontFamily: 'IBMPlexMono',
-                    fontWeight: FontWeight.w700,
-                    fontSize: 26,
-                    letterSpacing: 2,
-                    color: _kInk,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          actions: <Widget>[
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('Done'),
-            ),
-          ],
+      track('coupon_claimed', <String, Object?>{
+        'offer_id': _rawOfferId,
+        'shop_uid': _offer.shopUid,
+        'category': _offer.category,
+      });
+      // The pass shows the server doc (streamed live); this record is
+      // the just-created snapshot so the pass renders instantly.
+      await _openCouponPass(
+        CouponRecord(
+          code: code,
+          shopUid: _offer.shopUid,
+          shopName: _offer.shopName,
+          offerId: _rawOfferId,
+          offerTitle: _offer.title,
+          discountLabel: '${_offer.tileLabel} ${_offer.tileSub}'.trim(),
+          customerUid: '',
+          claimedAt: DateTime.now().toUtc().toIso8601String(),
+          endsAt: _offer.endsAtIso,
         ),
       );
     } on StateError catch (e) {
@@ -196,6 +281,61 @@ class _OfferDetailScreenState extends State<OfferDetailScreen> {
       setState(() => _busy = false);
       _snack('Could not claim this coupon. Try again.');
     }
+  }
+
+  Future<bool?> _showClaimConfirmSheet() {
+    final double u = MediaQuery.sizeOf(context).width / 396;
+    return showModalBottomSheet<bool>(
+      context: context,
+      backgroundColor: _kCream,
+      showDragHandle: true,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24 * u)),
+      ),
+      builder: (BuildContext sheetContext) => ClaimConfirmSheet(
+        offer: _offer,
+        distanceLabel: _distanceLabel,
+        onCancel: () => Navigator.of(sheetContext).pop(false),
+        onConfirm: () => Navigator.of(sheetContext).pop(true),
+      ),
+    );
+  }
+
+  Future<void> _showAlreadyClaimed(CouponRecord existing) async {
+    final double u = MediaQuery.sizeOf(context).width / 396;
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: _kCream,
+      showDragHandle: true,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24 * u)),
+      ),
+      builder: (BuildContext sheetContext) => AlreadyClaimedSheet(
+        shopName: _offer.shopName,
+        onOpenCoupon: () async {
+          Navigator.of(sheetContext).pop();
+          await _openCouponPass(existing);
+        },
+      ),
+    );
+  }
+
+  /// Opens the coupon pass for a server coupon record. The pass
+  /// streams `coupons/{code}` itself, so this record is only the
+  /// instant first paint — the server doc decides the state.
+  Future<void> _openCouponPass(CouponRecord coupon) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => CouponPassScreen(
+          code: coupon.code,
+          initialCoupon: coupon,
+          headerColor: _offer.tileColor,
+          headerForeground: _offer.tileForeground,
+          terms: _offer.description,
+          dataService: widget.dataService,
+        ),
+      ),
+    );
   }
 
   void _primaryAction() {
@@ -213,6 +353,63 @@ class _OfferDetailScreenState extends State<OfferDetailScreen> {
       default: // coupon
         _claim();
     }
+  }
+
+  /// The shop's other live offers, closest first (for the ended
+  /// state's "Still on nearby").
+  List<HomeOffer> get _stillLiveOffers {
+    if (widget.allOffers.isEmpty) return <HomeOffer>[];
+    final List<HomeOffer> list =
+        widget.allOffers
+            .where(
+              (HomeOffer o) =>
+                  o.shopName == _offer.shopName &&
+                  o.id != _offer.id &&
+                  !o.expired,
+            )
+            .toList()
+          ..sort(
+            (HomeOffer a, HomeOffer b) => a.distanceKm.compareTo(b.distanceKm),
+          );
+    return list.take(3).toList();
+  }
+
+  Widget _endedBanner(double u) {
+    final String ends = _offer.endsFullLabel ?? 'recently';
+    return Container(
+      padding: EdgeInsets.all(14 * u),
+      decoration: BoxDecoration(
+        color: _kExpiredBg,
+        borderRadius: BorderRadius.circular(16 * u),
+        border: Border.all(color: _kInk, width: 1.6 * u),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Icon(Icons.schedule, size: 20 * u, color: _kInk),
+          SizedBox(width: 12 * u),
+          Expanded(
+            child: RichText(
+              text: TextSpan(
+                style: TextStyle(
+                  fontFamily: 'Inter',
+                  fontSize: 15 * u,
+                  height: 1.35,
+                  color: _kInk,
+                ),
+                children: <InlineSpan>[
+                  TextSpan(
+                    text: 'This offer ended on $ends. ',
+                    style: const TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                  const TextSpan(text: 'It can’t be redeemed any more.'),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   String get _ctaLabel => switch (_kind) {
@@ -259,6 +456,10 @@ class _OfferDetailScreenState extends State<OfferDetailScreen> {
                       ),
                       SizedBox(height: 16 * u),
                       _shopCard(u),
+                      if (_offer.expired) ...<Widget>[
+                        SizedBox(height: 16 * u),
+                        _endedBanner(u),
+                      ],
                       if ((_offer.description ?? '').isNotEmpty) ...<Widget>[
                         SizedBox(height: 18 * u),
                         Text(
@@ -274,8 +475,39 @@ class _OfferDetailScreenState extends State<OfferDetailScreen> {
                       ],
                       SizedBox(height: 18 * u),
                       _datesRow(u),
-                      SizedBox(height: 18 * u),
-                      _redeemCard(u),
+                      if (!_offer.expired) ...<Widget>[
+                        SizedBox(height: 18 * u),
+                        _redeemCard(u),
+                      ] else if (_stillLiveOffers.isNotEmpty) ...<Widget>[
+                        SizedBox(height: 24 * u),
+                        Text(
+                          'Still on nearby',
+                          style: TextStyle(
+                            fontFamily: 'Inter',
+                            fontWeight: FontWeight.w900,
+                            fontSize: 22 * u,
+                            letterSpacing: -0.3 * u,
+                            color: _kInk,
+                          ),
+                        ),
+                        SizedBox(height: 12 * u),
+                        for (
+                          int i = 0;
+                          i < _stillLiveOffers.length;
+                          i++
+                        ) ...<Widget>[
+                          if (i > 0) SizedBox(height: 12 * u),
+                          HomeOfferCard(
+                            u: u,
+                            offer: _stillLiveOffers[i],
+                            saved: false,
+                            selected: false,
+                            onTap: () =>
+                                widget.onOpenOffer?.call(_stillLiveOffers[i]),
+                            onToggleSave: () {},
+                          ),
+                        ],
+                      ],
                       SizedBox(height: 24 * u),
                     ],
                   ),
@@ -298,11 +530,10 @@ class _OfferDetailScreenState extends State<OfferDetailScreen> {
         children: <Widget>[
           Positioned.fill(
             child: photo != null && photo.isNotEmpty
-                ? Image.network(
-                    photo,
+                ? CachedAppImage(
+                    url: photo,
                     fit: BoxFit.cover,
-                    errorBuilder: (context, error, stackTrace) =>
-                        const _StripesPainterWidget(),
+                    errorWidget: const _StripesPainterWidget(),
                   )
                 : const _StripesPainterWidget(),
           ),
@@ -345,6 +576,8 @@ class _OfferDetailScreenState extends State<OfferDetailScreen> {
             child: Row(
               children: <Widget>[
                 _circleButton(u, icon: Icons.upload_outlined, onTap: _share),
+                SizedBox(width: 10 * u),
+                _circleButton(u, icon: Icons.flag_outlined, onTap: _openReport),
                 SizedBox(width: 10 * u),
                 _circleButton(
                   u,
@@ -743,14 +976,29 @@ class _OfferDetailScreenState extends State<OfferDetailScreen> {
           ),
           SizedBox(width: 10 * u),
           Expanded(
-            child: SignInCta(
-              label: _ctaLabel,
-              onTap: _offer.expired ? null : _primaryAction,
-              busy: _busy,
-              width: double.infinity,
-              height: 52 * u,
-              fontSize: 16 * u,
-            ),
+            child: _offer.expired
+                ? SignInCta(
+                    label: 'See active offers nearby',
+                    filled: false,
+                    width: double.infinity,
+                    height: 52 * u,
+                    fontSize: 15 * u,
+                    onTap: () {
+                      if (widget.onSeeActiveOffers != null) {
+                        widget.onSeeActiveOffers!();
+                      } else {
+                        Navigator.of(context).pop();
+                      }
+                    },
+                  )
+                : SignInCta(
+                    label: _ctaLabel,
+                    onTap: _primaryAction,
+                    busy: _busy,
+                    width: double.infinity,
+                    height: 52 * u,
+                    fontSize: 16 * u,
+                  ),
           ),
         ],
       ),
@@ -792,4 +1040,286 @@ class _StripesPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+/// Deal tile used in the claim sheets (same artwork as cards/hero).
+Widget _sheetDealTile(double u, HomeOffer offer, double size) {
+  final Color fg = offer.expired
+      ? const Color(0xFF8A8578)
+      : offer.tileForeground;
+  return Container(
+    width: size,
+    height: size,
+    alignment: Alignment.center,
+    decoration: BoxDecoration(
+      color: offer.expired ? const Color(0xFFD9D9D2) : offer.tileColor,
+      borderRadius: BorderRadius.circular(size * 0.17),
+      border: Border.all(color: _kInk, width: 1.8 * u),
+    ),
+    child: Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: <Widget>[
+        Text(
+          offer.tileLabel,
+          maxLines: 1,
+          style: TextStyle(
+            fontFamily: 'Inter',
+            fontWeight: FontWeight.w900,
+            fontSize: size * 0.3,
+            color: fg,
+          ),
+        ),
+        Text(
+          offer.tileSub,
+          style: TextStyle(
+            fontFamily: 'Inter',
+            fontWeight: FontWeight.w700,
+            fontSize: size * 0.13,
+            letterSpacing: 1.2 * u,
+            color: fg,
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+/// Pre-claim confirmation sheet: offer summary, eligibility/availability/
+/// expiry checks, the single-use-QR explainer, Cancel + Claim coupon.
+class ClaimConfirmSheet extends StatelessWidget {
+  const ClaimConfirmSheet({
+    super.key,
+    required this.offer,
+    required this.distanceLabel,
+    required this.onCancel,
+    required this.onConfirm,
+  });
+
+  final HomeOffer offer;
+  final String distanceLabel;
+  final VoidCallback onCancel;
+  final VoidCallback onConfirm;
+
+  Widget _checkRow(double u, {required bool ok, required String text}) {
+    return Padding(
+      padding: EdgeInsets.only(bottom: 12 * u),
+      child: Row(
+        children: <Widget>[
+          Container(
+            width: 32 * u,
+            height: 32 * u,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: ok ? _kGreenBg : _kTagBeige,
+              shape: BoxShape.circle,
+            ),
+            child: Icon(
+              ok ? Icons.check : Icons.schedule,
+              size: 17 * u,
+              color: ok ? _kGreen : const Color(0xFFDD6B00),
+            ),
+          ),
+          SizedBox(width: 12 * u),
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(
+                fontFamily: 'Inter',
+                fontWeight: FontWeight.w700,
+                fontSize: 15 * u,
+                color: _kInk,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final double u = MediaQuery.sizeOf(context).width / 396;
+    final String? endsShort = offer.endsFullLabel?.split(',').first;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        20 * u,
+        6 * u,
+        20 * u,
+        MediaQuery.paddingOf(context).bottom + 18 * u,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              _sheetDealTile(u, offer, 84 * u),
+              SizedBox(width: 14 * u),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      offer.title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontFamily: 'Inter',
+                        fontWeight: FontWeight.w900,
+                        fontSize: 21 * u,
+                        height: 1.15,
+                        color: _kInk,
+                      ),
+                    ),
+                    SizedBox(height: 4 * u),
+                    Text(
+                      '${offer.shopName} · $distanceLabel',
+                      style: TextStyle(
+                        fontFamily: 'Inter',
+                        fontWeight: FontWeight.w500,
+                        fontSize: 13.5 * u,
+                        color: _kMuted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          SizedBox(height: 20 * u),
+          _checkRow(u, ok: true, text: 'Eligible — 1 claim per person'),
+          _checkRow(u, ok: true, text: 'Available — claim before it ends'),
+          _checkRow(
+            u,
+            ok: false,
+            text: endsShort != null
+                ? 'Use within 24 h of claiming, before $endsShort'
+                : 'Use within 24 h of claiming',
+          ),
+          Text(
+            'Claiming creates a single-use QR. Staff at ${offer.shopName} '
+            'scan it at billing. Claiming isn’t a purchase.',
+            style: TextStyle(
+              fontFamily: 'Inter',
+              fontWeight: FontWeight.w400,
+              fontSize: 14 * u,
+              height: 1.4,
+              color: _kMuted,
+            ),
+          ),
+          SizedBox(height: 18 * u),
+          Row(
+            children: <Widget>[
+              SignInCta(
+                label: 'Cancel',
+                onTap: onCancel,
+                filled: false,
+                width: 104 * u,
+                height: 52 * u,
+                fontSize: 15 * u,
+              ),
+              SizedBox(width: 10 * u),
+              Expanded(
+                child: SignInCta(
+                  label: 'Claim coupon',
+                  onTap: onConfirm,
+                  icon: Icons.confirmation_number_outlined,
+                  width: double.infinity,
+                  height: 52 * u,
+                  fontSize: 15 * u,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Already-claimed sheet: shown instead of the confirm sheet when the
+/// user already has a coupon for this offer.
+class AlreadyClaimedSheet extends StatelessWidget {
+  const AlreadyClaimedSheet({
+    super.key,
+    required this.shopName,
+    required this.onOpenCoupon,
+  });
+
+  final String shopName;
+  final VoidCallback onOpenCoupon;
+
+  @override
+  Widget build(BuildContext context) {
+    final double u = MediaQuery.sizeOf(context).width / 396;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        20 * u,
+        6 * u,
+        20 * u,
+        MediaQuery.paddingOf(context).bottom + 18 * u,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Container(
+              padding: EdgeInsets.symmetric(
+                horizontal: 14 * u,
+                vertical: 7 * u,
+              ),
+              decoration: BoxDecoration(
+                color: _kTagBeige,
+                borderRadius: BorderRadius.circular(999 * u),
+              ),
+              child: Text(
+                'Already claimed',
+                style: TextStyle(
+                  fontFamily: 'Inter',
+                  fontWeight: FontWeight.w700,
+                  fontSize: 13 * u,
+                  color: const Color(0xFFDD6B00),
+                ),
+              ),
+            ),
+          ),
+          SizedBox(height: 14 * u),
+          Text(
+            'You’ve already\nclaimed this one.',
+            style: TextStyle(
+              fontFamily: 'Inter',
+              fontWeight: FontWeight.w900,
+              fontSize: 30 * u,
+              height: 1.12,
+              letterSpacing: -0.5 * u,
+              color: _kInk,
+            ),
+          ),
+          SizedBox(height: 10 * u),
+          Text(
+            '$shopName allows one claim per person. Your coupon is in My coupons.',
+            style: TextStyle(
+              fontFamily: 'Inter',
+              fontWeight: FontWeight.w400,
+              fontSize: 15 * u,
+              height: 1.4,
+              color: _kMuted,
+            ),
+          ),
+          SizedBox(height: 20 * u),
+          SignInCta(
+            label: 'Open my coupon',
+            onTap: onOpenCoupon,
+            icon: Icons.confirmation_number_outlined,
+            width: double.infinity,
+            height: 54 * u,
+            fontSize: 16 * u,
+          ),
+        ],
+      ),
+    );
+  }
 }

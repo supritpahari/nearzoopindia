@@ -1,3 +1,5 @@
+import 'src/analytics.dart';
+
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -119,6 +121,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   @override
   void initState() {
     super.initState();
+    trackScreen('onboarding');
     _index = widget.initialPage;
     // Shown once = seen forever: record it as soon as the welcome
     // screens appear, so later launches skip straight past them

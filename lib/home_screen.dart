@@ -1,8 +1,12 @@
+import 'src/analytics.dart';
+
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/services.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:permission_handler/permission_handler.dart' as ph;
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -12,12 +16,25 @@ import 'location_selection_screen.dart';
 import 'location_service.dart';
 import 'data_service.dart';
 import 'edit_profile_screen.dart';
+import 'ending_soon_screen.dart';
+import 'followed_shops_screen.dart';
+import 'for_you_screen.dart';
+import 'my_coupons_screen.dart';
+import 'my_savings_screen.dart';
+import 'notification_settings_screen.dart';
+import 'notifications_screen.dart';
+import 'redemption_history_screen.dart';
+import 'settings_screen.dart';
+import 'src/location_setup_store.dart';
+import 'trending_screen.dart';
 import 'offer_detail_screen.dart';
+import 'recently_viewed_screen.dart';
 import 'shop_details_screen.dart';
 import 'phone_auth_service.dart';
 import 'search_screen.dart';
 import 'sign_in_screen.dart';
 import 'widgets/app_motion.dart';
+import 'widgets/cached_app_image.dart';
 import 'widgets/nearzoop_map.dart';
 import 'widgets/tap_feedback.dart';
 
@@ -54,6 +71,8 @@ class HomeOffer {
     this.redeemCustom,
     this.shopUid = '',
     this.shopPhotoUrl,
+    this.views = 0,
+    this.saves = 0,
   });
 
   final String id;
@@ -92,6 +111,11 @@ class HomeOffer {
   final String shopUid;
   final String? shopPhotoUrl;
 
+  /// Lifetime view/save counts from the feed mirror (0 on samples
+  /// unless set) — powers Trending's ranking and stats line.
+  final int views;
+  final int saves;
+
   HomeOffer copyWith({bool? saved, bool? expired}) => HomeOffer(
     id: id,
     title: title,
@@ -117,6 +141,8 @@ class HomeOffer {
     redeemCustom: redeemCustom,
     shopUid: shopUid,
     shopPhotoUrl: shopPhotoUrl,
+    views: views,
+    saves: saves,
   );
 }
 
@@ -145,6 +171,8 @@ const List<HomeOffer> kSampleOffers = <HomeOffer>[
     distanceKm: 0.35,
     endsLabel: 'Ends today · 9:00 PM',
     pinLabel: 'BOGO',
+    views: 212,
+    saves: 48,
     offsetKm: Offset(0.5, -1.25),
     discount: 50,
   ),
@@ -160,6 +188,8 @@ const List<HomeOffer> kSampleOffers = <HomeOffer>[
     distanceKm: 0.45,
     endsLabel: 'Ends 24 Oct',
     pinLabel: '10',
+    views: 98,
+    saves: 31,
     offsetKm: Offset(-0.1, 0.1),
     saved: true,
     discount: 20,
@@ -176,6 +206,8 @@ const List<HomeOffer> kSampleOffers = <HomeOffer>[
     distanceKm: 0.6,
     endsLabel: 'Ends 25 Oct',
     pinLabel: '20%',
+    views: 160,
+    saves: 39,
     offsetKm: Offset(0.3, 0.55),
     saved: true,
     discount: 20,
@@ -192,6 +224,8 @@ const List<HomeOffer> kSampleOffers = <HomeOffer>[
     distanceKm: 0.9,
     endsLabel: 'Ends today · 11:59 PM',
     pinLabel: '₹699',
+    views: 74,
+    saves: 22,
     offsetKm: Offset(1.0, 0.75),
     discount: 15,
   ),
@@ -207,6 +241,8 @@ const List<HomeOffer> kSampleOffers = <HomeOffer>[
     distanceKm: 1.1,
     endsLabel: 'Ends 26 Oct',
     pinLabel: '15%',
+    views: 40,
+    saves: 9,
     offsetKm: Offset(1.35, -0.85),
     discount: 15,
   ),
@@ -222,6 +258,8 @@ const List<HomeOffer> kSampleOffers = <HomeOffer>[
     distanceKm: 1.3,
     endsLabel: 'Ends 27 Oct',
     pinLabel: 'B1G1',
+    views: 65,
+    saves: 18,
     offsetKm: Offset(-0.85, -0.45),
     discount: 50,
   ),
@@ -237,6 +275,8 @@ const List<HomeOffer> kSampleOffers = <HomeOffer>[
     distanceKm: 1.6,
     endsLabel: 'Ends 28 Oct',
     pinLabel: '₹499',
+    views: 30,
+    saves: 7,
     offsetKm: Offset(-0.75, 0.55),
   ),
   HomeOffer(
@@ -251,6 +291,8 @@ const List<HomeOffer> kSampleOffers = <HomeOffer>[
     distanceKm: 1.9,
     endsLabel: 'Ends 30 Oct',
     pinLabel: '2+1',
+    views: 52,
+    saves: 12,
     offsetKm: Offset(0.8, 0.15),
     discount: 33,
   ),
@@ -290,6 +332,8 @@ class HomeScreen extends StatefulWidget {
     this.useRealMap = true,
     this.notificationCount = 3,
     this.onEditLocation,
+    this.offlineOverride,
+    this.chosenAreaOverride,
   });
 
   /// Locality label shown in the location chip (e.g. "Gariahat").
@@ -318,6 +362,11 @@ class HomeScreen extends StatefulWidget {
   final bool useRealMap;
 
   final int notificationCount;
+
+  /// Test overrides for the offline-cached and chosen-area home
+  /// states. Null probes connectivity / location permission live.
+  final bool? offlineOverride;
+  final bool? chosenAreaOverride;
 
   /// Re-run the Locate step. Defaults to opening [LocationSelectionScreen].
   final VoidCallback? onEditLocation;
@@ -360,9 +409,19 @@ class _HomeScreenState extends State<HomeScreen> {
   String? _selectedOfferId;
   NearZoopDataService? _data;
   StreamSubscription<List<HomeOffer>>? _feedSub;
+  StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
+  StreamSubscription<List<CouponRecord>>? _couponSub;
+  StreamSubscription<List<FollowingShop>>? _followingSub;
+  int _couponCount = 0;
+  int _followingCount = 0;
+  bool _offline = false;
+  bool _locationOff = false;
+  DateTime? _lastSeenAt;
   StreamSubscription<Set<String>>? _savedSub;
   StreamSubscription<String?>? _phoneSub;
   StreamSubscription<CustomerProfile?>? _profileSub;
+  StreamSubscription<List<CustomerNotification>>? _notifSub;
+  int _unreadCount = 0;
   String? _signedInPhone;
   CustomerProfile? _profile;
   bool _feedLive = false;
@@ -375,6 +434,11 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    trackScreen('home');
+    track('app_open');
+    _unreadCount = widget.notificationCount;
+    _offline = widget.offlineOverride ?? false;
+    _locationOff = widget.chosenAreaOverride ?? false;
     _fix = widget.fix ?? _fallbackFix;
     _locality = widget.locality;
     _radiusKm = widget.radiusKm;
@@ -407,6 +471,48 @@ class _HomeScreenState extends State<HomeScreen> {
       } else {
         _startLiveData();
       }
+    }
+    unawaited(_probeStates());
+  }
+
+  /// Offline-cached and chosen-area probes: real connectivity +
+  /// location permission when not overridden (tests). The
+  /// connectivity subscription keeps the offline banner live.
+  Future<void> _probeStates() async {
+    if (widget.offlineOverride == null) {
+      try {
+        // Check first: without a platform implementation (tests)
+        // this throws before any EventChannel subscription exists.
+        final List<ConnectivityResult> initial = await Connectivity()
+            .checkConnectivity();
+        if (!mounted) return;
+        setState(
+          () => _offline =
+              initial.isEmpty ||
+              initial.every(
+                (ConnectivityResult r) => r == ConnectivityResult.none,
+              ),
+        );
+        _connectivitySub = Connectivity().onConnectivityChanged.listen((
+          List<ConnectivityResult> results,
+        ) {
+          if (!mounted) return;
+          final bool offline =
+              results.isEmpty ||
+              results.every(
+                (ConnectivityResult r) => r == ConnectivityResult.none,
+              );
+          setState(() => _offline = offline);
+          if (!offline) _lastSeenAt = DateTime.now();
+        }, onError: (Object _) {});
+      } catch (_) {}
+    }
+    if (widget.chosenAreaOverride == null) {
+      try {
+        final ph.PermissionStatus status = await ph.Permission.location.status;
+        if (!mounted) return;
+        setState(() => _locationOff = !(status.isGranted || status.isLimited));
+      } catch (_) {}
     }
   }
 
@@ -444,17 +550,44 @@ class _HomeScreenState extends State<HomeScreen> {
     // Initial identity, then live updates (phone sign-in links the
     // anonymous uid, so saved offers carry over).
     _signedInPhone = data.signedInPhone;
+    if (_signedInPhone != null) unawaited(data.ensureUserType());
     _phoneSub = data.watchSignedInPhone().listen((String? phone) {
       if (!mounted) return;
       setState(() => _signedInPhone = phone);
       if (phone != null) {
+        // New accounts (incl. anon→phone links) get userType:'user'.
+        unawaited(data.ensureUserType());
         _resubscribeSaved();
+        _subscribeNotifications();
+        _couponSub?.cancel();
+        _couponSub = _data?.watchMyCoupons().listen((List<CouponRecord> list) {
+          if (!mounted) return;
+          setState(() => _couponCount = list.length);
+        }, onError: (Object _) {});
+        _followingSub?.cancel();
+        _followingSub = _data?.watchFollowing().listen((
+          List<FollowingShop> list,
+        ) {
+          if (!mounted) return;
+          setState(() => _followingCount = list.length);
+        }, onError: (Object _) {});
       }
     });
     _profileSub = data.watchProfile().listen((CustomerProfile? profile) {
       if (!mounted) return;
       setState(() => _profile = profile);
     });
+    _subscribeNotifications();
+    _couponSub?.cancel();
+    _couponSub = data.watchMyCoupons().listen((List<CouponRecord> list) {
+      if (!mounted) return;
+      setState(() => _couponCount = list.length);
+    }, onError: (Object _) {});
+    _followingSub?.cancel();
+    _followingSub = data.watchFollowing().listen((List<FollowingShop> list) {
+      if (!mounted) return;
+      setState(() => _followingCount = list.length);
+    }, onError: (Object _) {});
     _savedSub = data.watchSaved().listen((Set<String> ids) {
       if (!mounted) return;
       setState(() {
@@ -480,6 +613,22 @@ class _HomeScreenState extends State<HomeScreen> {
           ..addAll(ids);
       });
     });
+  }
+
+  /// Live unread count for the bell badge; the inbox stream re-emits
+  /// when items are marked read, so the badge clears itself.
+  void _subscribeNotifications() {
+    _notifSub?.cancel();
+    final NearZoopDataService? data = _data;
+    if (data == null) return;
+    _notifSub = data.watchCustomerNotifications().listen((
+      List<CustomerNotification> items,
+    ) {
+      if (!mounted) return;
+      setState(() {
+        _unreadCount = items.where((CustomerNotification n) => !n.read).length;
+      });
+    }, onError: (Object _) {});
   }
 
   void _subscribeFeed() {
@@ -512,6 +661,10 @@ class _HomeScreenState extends State<HomeScreen> {
     _savedSub?.cancel();
     _phoneSub?.cancel();
     _profileSub?.cancel();
+    _notifSub?.cancel();
+    _connectivitySub?.cancel();
+    _couponSub?.cancel();
+    _followingSub?.cancel();
     _data?.dispose();
     super.dispose();
   }
@@ -621,11 +774,182 @@ class _HomeScreenState extends State<HomeScreen> {
           dataService: _data,
           phoneAuthService: widget.phoneAuthService,
           onOpenShop: () => _openShop(offer),
+          allOffers: _offers,
+          onSeeActiveOffers: () {
+            Navigator.of(context).pop();
+            setState(() {
+              _tab = _HomeTab.nearby;
+              _extent = _SheetExtent.full;
+            });
+          },
+          onOpenOffer: _openOffer,
         ),
       ),
     );
     if (!mounted) return;
     setState(() => _selectedOfferId = offer.id);
+  }
+
+  /// Recently viewed (design 17): on-device history of opened offers
+  /// and shops, grouped by day. Pushes the full-screen history page.
+  Future<void> _openRecentlyViewed() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => RecentlyViewedScreen(
+          offers: _offers,
+          fix: _fix,
+          locality: _locality,
+          savedIds: _savedIds,
+          onToggleSave: _toggleSaved,
+          signedInPhone: _signedInPhone,
+          dataService: _data,
+          phoneAuthService: widget.phoneAuthService,
+        ),
+      ),
+    );
+  }
+
+  /// Notification inbox: live `customerNotifications` items,
+  /// mark-all-read, tap-through to the offer.
+  Future<void> _openNotifications() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => NotificationsScreen(
+          offers: _offers,
+          fix: _fix,
+          locality: _locality,
+          savedIds: _savedIds,
+          onToggleSave: _toggleSaved,
+          onOpenOffer: _openOffer,
+          signedInPhone: _signedInPhone,
+          dataService: _data,
+          phoneAuthService: widget.phoneAuthService,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openSettings() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => SettingsScreen(
+          locality: _locality,
+          radiusKm: _radiusKm,
+          signedInPhone: _signedInPhone,
+          dataService: _data,
+          phoneAuthService: widget.phoneAuthService,
+          onOpenLocation: _editLocation,
+          onRadiusChanged: (double km) {
+            setState(() {
+              _radiusKm = km;
+              _selectedOfferId = null;
+            });
+            _subscribeFeed();
+            unawaited(
+              saveLocationSetup(locality: _locality, radiusKm: km, fix: _fix),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openMyCoupons() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => MyCouponsScreen(
+          offers: _offers,
+          signedInPhone: _signedInPhone,
+          dataService: _data,
+          phoneAuthService: widget.phoneAuthService,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openRedemptions() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => RedemptionHistoryScreen(
+          signedInPhone: _signedInPhone,
+          dataService: _data,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openSavings() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            MySavingsScreen(signedInPhone: _signedInPhone, dataService: _data),
+      ),
+    );
+  }
+
+  Future<void> _openFollowedShops() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => FollowedShopsScreen(
+          offers: _offers,
+          locality: _locality,
+          fix: _fix,
+          savedIds: _savedIds,
+          onToggleSave: _toggleSaved,
+          signedInPhone: _signedInPhone,
+          dataService: _data,
+          phoneAuthService: widget.phoneAuthService,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openForYou() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => ForYouScreen(
+          offers: _offers,
+          savedIds: _savedIds,
+          radiusKm: _radiusKm,
+          onToggleSave: _toggleSaved,
+          onOpenOffer: _openOffer,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openTrending() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => TrendingScreen(
+          offers: _offers,
+          savedIds: _savedIds,
+          radiusKm: _radiusKm,
+          locality: _locality,
+          onToggleSave: _toggleSaved,
+          onOpenOffer: _openOffer,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openEndingSoon() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            EndingSoonScreen(offers: _offers, onOpenOffer: _openOffer),
+      ),
+    );
+  }
+
+  /// Notification settings (design): master/category toggles +
+  /// quiet hours, persisted to the user profile.
+  Future<void> _openNotificationSettings() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => NotificationSettingsScreen(dataService: _data),
+      ),
+    );
   }
 
   /// Business details for an offer's shop (design 8): hero, status
@@ -1096,7 +1420,9 @@ class _HomeScreenState extends State<HomeScreen> {
                                         mainAxisSize: MainAxisSize.min,
                                         children: <Widget>[
                                           Text(
-                                            'YOUR LOCATION',
+                                            _locationOff
+                                                ? 'CHOSEN AREA'
+                                                : 'YOUR LOCATION',
                                             style: TextStyle(
                                               fontFamily: 'IBMPlexMono',
                                               fontWeight: FontWeight.w500,
@@ -1157,19 +1483,8 @@ class _HomeScreenState extends State<HomeScreen> {
                         _SquareButton(
                           u: u,
                           icon: Icons.notifications_none,
-                          badge: widget.notificationCount,
-                          onTap: () {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                  widget.notificationCount > 0
-                                      ? '${widget.notificationCount} new offers near $_locality'
-                                      : 'No new notifications',
-                                ),
-                                backgroundColor: _kInk,
-                              ),
-                            );
-                          },
+                          badge: _unreadCount,
+                          onTap: _openNotifications,
                         ),
                       ],
                     )
@@ -1777,16 +2092,16 @@ class _HomeScreenState extends State<HomeScreen> {
               SizedBox(width: 8 * u),
               _CategoryChip(
                 u: u,
-                label: 'Followed shops · 0',
+                label: 'Followed shops · $_followingCount',
                 selected: false,
-                onTap: () => _comingSoon('Following shops'),
+                onTap: _openFollowedShops,
               ),
               SizedBox(width: 8 * u),
               _CategoryChip(
                 u: u,
                 label: 'Recently viewed',
                 selected: false,
-                onTap: () => _comingSoon('Recently viewed'),
+                onTap: _openRecentlyViewed,
               ),
             ],
           ),
@@ -2011,6 +2326,20 @@ class _HomeScreenState extends State<HomeScreen> {
                   label: 'Category',
                   selected: false,
                   onTap: _openCategorySheet,
+                ),
+                SizedBox(width: 8 * u),
+                _CategoryChip(
+                  u: u,
+                  label: 'Trending',
+                  selected: false,
+                  onTap: _openTrending,
+                ),
+                SizedBox(width: 8 * u),
+                _CategoryChip(
+                  u: u,
+                  label: 'Ending soon',
+                  selected: false,
+                  onTap: _openEndingSoon,
                 ),
               ],
             ),
@@ -2364,9 +2693,18 @@ class _HomeScreenState extends State<HomeScreen> {
             : filterActive || nearby
             ? kCopyLiveOffersAreOutThere
             : kCopyTheFirstOffers);
+    final bool showOfflineBanner = _offline && nearby && !_loading;
+    final bool showLocationBanner = _locationOff && nearby;
+    final bool showOfflineHeading = showOfflineBanner && visible.isNotEmpty;
+    final bool showZeroState = nearby && visible.isEmpty && !_loading;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
+        if (showOfflineBanner || showLocationBanner)
+          Padding(
+            padding: EdgeInsets.fromLTRB(14 * u, 8 * u, 14 * u, 8 * u),
+            child: _stateBanner(u, showOfflineBanner, showLocationBanner),
+          ),
         if (_tab == _HomeTab.explore) _exploreHeader(u, visible),
         if (_tab != _HomeTab.explore)
           Padding(
@@ -2380,7 +2718,9 @@ class _HomeScreenState extends State<HomeScreen> {
                     children: <Widget>[
                       Text(
                         nearby
-                            ? '${visible.length} offers nearby'
+                            ? showOfflineHeading
+                                  ? 'Last seen nearby'
+                                  : '${visible.length} offers nearby'
                             : _tab == _HomeTab.saved
                             ? kCopySavedOffers
                             : kCopyAllOffers,
@@ -2395,11 +2735,13 @@ class _HomeScreenState extends State<HomeScreen> {
                       SizedBox(height: 2 * u),
                       Text(
                         nearby
-                            ? (_feedError
-                                  ? kCopyCouldntLoadOffers
-                                  : _feedLive
-                                  ? 'Within $_radiusLabel · updated just now'
-                                  : 'Loading offers near you…')
+                            ? showOfflineHeading
+                                  ? 'Cached · may be out of date'
+                                  : (_feedError
+                                        ? kCopyCouldntLoadOffers
+                                        : _feedLive
+                                        ? 'Within $_radiusLabel · updated just now'
+                                        : 'Loading offers near you…')
                             : _tab == _HomeTab.saved
                             ? kCopySavedToYourAccount
                             : kCopyNothingToExplore,
@@ -2444,7 +2786,9 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
         Expanded(
-          child: visible.isEmpty
+          child: showZeroState
+              ? _zeroOffersState(u)
+              : visible.isEmpty
               ? _emptyState(u, resolvedEmptyTitle, resolvedEmptyBody)
               : ListView.separated(
                   padding: EdgeInsets.fromLTRB(14 * u, 8 * u, 14 * u, 16 * u),
@@ -2470,6 +2814,188 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
         ),
       ],
+    );
+  }
+
+  /// Offline / location-off banner above the sheet list (designs:
+  /// offline-cached home + chosen-area home). Retry resubscribes the
+  /// feed; Settings deep-links to app settings.
+  Widget _stateBanner(double u, bool offline, bool locationOff) {
+    final String text = offline
+        ? 'You’re offline. Showing results saved'
+              '${_lastSeenAt != null ? ' at ${_fmtTimeOfDay(_lastSeenAt!)}' : ''} — offers may have changed.'
+        : 'Location is off — showing offers around your chosen area.';
+    return Container(
+      padding: EdgeInsets.all(14 * u),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFE1E1),
+        borderRadius: BorderRadius.circular(16 * u),
+        border: Border.all(color: _kInk, width: 1.6 * u),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Icon(
+            offline ? Icons.wifi_off : Icons.location_off_outlined,
+            size: 20 * u,
+            color: _kInk,
+          ),
+          SizedBox(width: 12 * u),
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(
+                fontFamily: 'Inter',
+                fontWeight: FontWeight.w500,
+                fontSize: 14.5 * u,
+                height: 1.35,
+                color: _kInk,
+              ),
+            ),
+          ),
+          SizedBox(width: 10 * u),
+          TapFeedback.link(
+            animate: false,
+            onTap: offline
+                ? _subscribeFeed
+                : () async {
+                    await ph.openAppSettings();
+                    await _probeStates();
+                  },
+            child: Text(
+              offline ? 'Retry' : 'Settings',
+              style: TextStyle(
+                fontFamily: 'Inter',
+                fontWeight: FontWeight.w800,
+                fontSize: 14.5 * u,
+                color: _kInk,
+                decoration: TextDecoration.underline,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _fmtTimeOfDay(DateTime t) {
+    final DateTime local = t.toLocal();
+    final int h24 = local.hour;
+    final int h12 = h24 % 12 == 0 ? 12 : h24 % 12;
+    final String ampm = h24 >= 12 ? 'PM' : 'AM';
+    return '$h12:${local.minute.toString().padLeft(2, '0')} $ampm';
+  }
+
+  /// Zero-offers state (design): tilted "0" tile, Expand-to-5-km
+  /// CTA (persists), Change location.
+  Widget _zeroOffersState(double u) {
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        return SingleChildScrollView(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: constraints.maxHeight),
+            child: Center(
+              child: Padding(
+                padding: EdgeInsets.all(24 * u),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Transform.rotate(
+                        angle: -0.05,
+                        child: Container(
+                          width: 104 * u,
+                          height: 104 * u,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: _kYellow,
+                            borderRadius: BorderRadius.circular(24 * u),
+                            border: Border.all(color: _kInk, width: 2 * u),
+                            boxShadow: <BoxShadow>[
+                              BoxShadow(
+                                color: _kInk,
+                                offset: Offset(3 * u, 3 * u),
+                                blurRadius: 0,
+                              ),
+                            ],
+                          ),
+                          child: Text(
+                            '0',
+                            style: TextStyle(
+                              fontFamily: 'Inter',
+                              fontWeight: FontWeight.w900,
+                              fontSize: 44 * u,
+                              color: _kInk,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    SizedBox(height: 20 * u),
+                    Text(
+                      'No active offers\nwithin $_radiusLabel.',
+                      style: TextStyle(
+                        fontFamily: 'Inter',
+                        fontWeight: FontWeight.w900,
+                        fontSize: 28 * u,
+                        height: 1.12,
+                        letterSpacing: -0.5 * u,
+                        color: _kInk,
+                      ),
+                    ),
+                    SizedBox(height: 10 * u),
+                    Text(
+                      'Shops near $_locality haven’t posted anything live '
+                      'right now. Widen the search or try another area.',
+                      style: TextStyle(
+                        fontFamily: 'Inter',
+                        fontWeight: FontWeight.w400,
+                        fontSize: 15 * u,
+                        height: 1.4,
+                        color: _kMuted,
+                      ),
+                    ),
+                    SizedBox(height: 20 * u),
+                    SignInCta(
+                      label: 'Expand to 5 km',
+                      icon: Icons.add,
+                      width: double.infinity,
+                      height: 56 * u,
+                      fontSize: 17 * u,
+                      onTap: () {
+                        setState(() {
+                          _radiusKm = 5;
+                          _selectedOfferId = null;
+                        });
+                        _subscribeFeed();
+                        unawaited(
+                          saveLocationSetup(
+                            locality: _locality,
+                            radiusKm: 5,
+                            fix: _fix,
+                          ),
+                        );
+                      },
+                    ),
+                    SizedBox(height: 12 * u),
+                    SignInCta(
+                      label: 'Change location',
+                      icon: Icons.location_on_outlined,
+                      width: double.infinity,
+                      height: 56 * u,
+                      fontSize: 17 * u,
+                      filled: false,
+                      onTap: _editLocation,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -2611,14 +3137,41 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _youTitle(double u) {
-    return Text(
-      'You',
-      style: TextStyle(
-        fontFamily: 'Inter',
-        fontWeight: FontWeight.w900,
-        fontSize: 26 * u,
-        color: _kInk,
-      ),
+    return Row(
+      children: <Widget>[
+        Expanded(
+          child: Text(
+            'You',
+            style: TextStyle(
+              fontFamily: 'Inter',
+              fontWeight: FontWeight.w900,
+              fontSize: 26 * u,
+              color: _kInk,
+            ),
+          ),
+        ),
+        TapFeedback.pill(
+          onTap: _openSettings,
+          child: Container(
+            width: 44 * u,
+            height: 44 * u,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: _kWhite,
+              shape: BoxShape.circle,
+              border: Border.all(color: _kInk, width: 1.8 * u),
+              boxShadow: <BoxShadow>[
+                BoxShadow(
+                  color: _kInk,
+                  offset: Offset(2 * u, 2 * u),
+                  blurRadius: 0,
+                ),
+              ],
+            ),
+            child: Icon(Icons.settings, size: 20 * u, color: _kInk),
+          ),
+        ),
+      ],
     );
   }
 
@@ -2673,13 +3226,12 @@ class _HomeScreenState extends State<HomeScreen> {
                 child: (_profile?.photoUrl ?? '').isNotEmpty
                     ? ClipRRect(
                         borderRadius: BorderRadius.circular(14 * u),
-                        child: Image.network(
-                          _profile!.photoUrl!,
+                        child: CachedAppImage(
+                          url: _profile!.photoUrl!,
                           width: 56 * u,
                           height: 56 * u,
                           fit: BoxFit.cover,
-                          errorBuilder: (context, error, stackTrace) =>
-                              _avatarInitial(u),
+                          errorWidget: _avatarInitial(u),
                         ),
                       )
                     : _avatarInitial(u),
@@ -2760,8 +3312,8 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ),
         SizedBox(height: 16 * u),
-        // Stats row: Saved is live; Coupons/Following have no data
-        // source in the app yet, so they honestly read 0.
+        // Stats row: Saved is live; Coupons/Following are live
+        // counts from their streams when signed in (0 for guests).
         Row(
           children: <Widget>[
             Expanded(
@@ -2781,9 +3333,9 @@ class _HomeScreenState extends State<HomeScreen> {
               child: _statCard(
                 u,
                 Icons.confirmation_number_outlined,
-                '0',
+                '$_couponCount',
                 'Coupons',
-                onTap: () => _comingSoon('Coupons'),
+                onTap: _openMyCoupons,
               ),
             ),
             SizedBox(width: 10 * u),
@@ -2791,9 +3343,9 @@ class _HomeScreenState extends State<HomeScreen> {
               child: _statCard(
                 u,
                 Icons.storefront_outlined,
-                '0',
+                '$_followingCount',
                 'Following',
-                onTap: () => _comingSoon('Following shops'),
+                onTap: _openFollowedShops,
               ),
             ),
           ],
@@ -2807,21 +3359,21 @@ class _HomeScreenState extends State<HomeScreen> {
             Icons.history,
             'Recently viewed',
             null,
-            () => _comingSoon('Recently viewed'),
+            _openRecentlyViewed,
           ),
           _profileRow(
             u,
             Icons.check,
             'Redemption history',
             'Only shop-verified redemptions',
-            () => _comingSoon('Redemption history'),
+            _openRedemptions,
           ),
           _profileRow(
             u,
             Icons.account_balance_wallet_outlined,
             'My savings',
             null,
-            () => _comingSoon('My savings'),
+            _openSavings,
           ),
           _profileRow(
             u,
@@ -2840,17 +3392,14 @@ class _HomeScreenState extends State<HomeScreen> {
             Icons.notifications_none,
             'Notifications',
             'Nearby offers, expiry reminders',
-            () => _comingSoon('Notification settings'),
+            _openNotificationSettings,
           ),
           _profileRow(
             u,
             Icons.auto_awesome_outlined,
             'Interests',
             _category == 'All' ? 'All nearby offers' : _category,
-            () => setState(() {
-              _tab = _HomeTab.explore;
-              _extent = _SheetExtent.full;
-            }),
+            _openForYou,
           ),
         ]),
         SizedBox(height: 22 * u),
@@ -2861,6 +3410,9 @@ class _HomeScreenState extends State<HomeScreen> {
             setState(() {
               _signedInPhone = null;
               _profile = null;
+              _unreadCount = 0;
+              _couponCount = 0;
+              _followingCount = 0;
             });
             ScaffoldMessenger.of(context).showSnackBar(
               const SnackBar(

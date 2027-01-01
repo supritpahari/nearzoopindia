@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
 /// Error surfaced to the sign-in UI, already mapped from Firebase codes.
@@ -142,17 +145,39 @@ class FirebasePhoneAuthService implements PhoneAuthService {
     PhoneAuthCredential credential,
   ) async {
     final User? current = _auth.currentUser;
+    UserCredential result;
     if (current != null && current.isAnonymous) {
       try {
-        return await current.linkWithCredential(credential);
+        result = await current.linkWithCredential(credential);
       } on FirebaseAuthException catch (e) {
         if (e.code == 'credential-already-in-use') {
-          return _auth.signInWithCredential(credential);
+          result = await _auth.signInWithCredential(credential);
+        } else {
+          rethrow;
         }
-        rethrow;
       }
+    } else {
+      result = await _auth.signInWithCredential(credential);
     }
-    return _auth.signInWithCredential(credential);
+    // Brand-new accounts get the customer role flag immediately;
+    // anonymous→phone links are covered by
+    // NearZoopDataService.ensureUserType() on sign-in.
+    if (result.additionalUserInfo?.isNewUser == true) {
+      unawaited(_stampNewUser(result.user?.uid));
+    }
+    return result;
+  }
+
+  /// Stamps `userType: 'user'` on the fresh `users/{uid}` doc
+  /// (merge — never clobbers profile fields). Best-effort.
+  Future<void> _stampNewUser(String? uid) async {
+    if (uid == null || uid.isEmpty) return;
+    try {
+      await FirebaseFirestore.instance.collection('users').doc(uid).set(
+        <String, dynamic>{'userType': 'user'},
+        SetOptions(merge: true),
+      );
+    } catch (_) {}
   }
 
   @override

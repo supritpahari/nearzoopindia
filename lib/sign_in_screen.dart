@@ -1,3 +1,5 @@
+import 'src/analytics.dart';
+
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -126,105 +128,75 @@ class SignInCta extends StatefulWidget {
   State<SignInCta> createState() => _SignInCtaState();
 }
 
-class _SignInCtaState extends State<SignInCta>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 70),
-    reverseDuration: const Duration(milliseconds: 180),
-  );
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  void _down() {
-    if (widget.busy) return;
-    unawaited(HapticFeedback.lightImpact().catchError((Object _) {}));
-    _controller.forward();
-  }
-
-  void _up() => _controller.reverse();
-
+class _SignInCtaState extends State<SignInCta> {
   @override
   Widget build(BuildContext context) {
     final Color bg = widget.filled ? kSignInOrange : kSignInWhite;
     final Color fg = widget.filled ? kSignInWhite : kSignInInk;
     final double shadow = widget.height * 0.07;
-    final bool reduceMotion =
-        MediaQuery.maybeOf(context)?.disableAnimations ?? false;
 
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: widget.busy ? null : widget.onTap,
-      onTapDown: reduceMotion ? null : (_) => _down(),
-      onTapUp: reduceMotion ? null : (_) => _up(),
-      onTapCancel: reduceMotion ? null : _up,
-      child: AnimatedBuilder(
-        animation: _controller,
-        builder: (context, _) {
-          final double t = _controller.value;
-          return Transform.translate(
-            offset: Offset(shadow * t, shadow * t),
-            child: Container(
-              width: widget.width,
-              height: widget.height,
-              decoration: BoxDecoration(
-                color: bg,
-                borderRadius: BorderRadius.circular(widget.height * 0.2),
-                border: Border.all(
-                  color: kSignInInk,
-                  width: widget.height * 0.055,
-                ),
-                boxShadow: <BoxShadow>[
-                  BoxShadow(
-                    color: kSignInInk,
-                    offset: Offset(shadow * (1 - t), shadow * (1 - t)),
-                    blurRadius: 0,
-                  ),
-                ],
+    // Flutter's default Material press feedback (ripple) — the
+    // same animation as every other tappable element in the app.
+    return Material(
+      color: bg,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(widget.height * 0.2),
+        side: BorderSide(color: kSignInInk, width: widget.height * 0.055),
+      ),
+      elevation: 0,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(widget.height * 0.2),
+        splashColor: fg.withValues(alpha: 0.18),
+        highlightColor: fg.withValues(alpha: 0.08),
+        onTap: widget.busy ? null : widget.onTap,
+        child: Container(
+          width: widget.width,
+          height: widget.height,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(widget.height * 0.2),
+            border: Border.all(color: kSignInInk, width: widget.height * 0.055),
+            boxShadow: <BoxShadow>[
+              BoxShadow(
+                color: kSignInInk,
+                offset: Offset(shadow, shadow),
+                blurRadius: 0,
               ),
-              alignment: Alignment.center,
-              child: widget.busy
-                  ? SizedBox(
-                      width: widget.fontSize * 1.3,
-                      height: widget.fontSize * 1.3,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2.5,
+            ],
+          ),
+          alignment: Alignment.center,
+          child: widget.busy
+              ? SizedBox(
+                  width: widget.fontSize * 1.3,
+                  height: widget.fontSize * 1.3,
+                  child: CircularProgressIndicator(strokeWidth: 2.5, color: fg),
+                )
+              : Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    if (widget.icon != null) ...<Widget>[
+                      Icon(
+                        widget.icon,
+                        size: widget.fontSize * 1.15,
                         color: fg,
                       ),
-                    )
-                  : Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        if (widget.icon != null) ...<Widget>[
-                          Icon(
-                            widget.icon,
-                            size: widget.fontSize * 1.15,
-                            color: fg,
-                          ),
-                          SizedBox(width: widget.fontSize * 0.6),
-                        ],
-                        Flexible(
-                          child: Text(
-                            widget.label,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontFamily: 'Inter',
-                              fontWeight: FontWeight.w800,
-                              fontSize: widget.fontSize,
-                              color: fg,
-                            ),
-                          ),
+                      SizedBox(width: widget.fontSize * 0.6),
+                    ],
+                    Flexible(
+                      child: Text(
+                        widget.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: 'Inter',
+                          fontWeight: FontWeight.w800,
+                          fontSize: widget.fontSize,
+                          color: fg,
                         ),
-                      ],
+                      ),
                     ),
-            ),
-          );
-        },
+                  ],
+                ),
+        ),
       ),
     );
   }
@@ -423,6 +395,12 @@ class SignInScreen extends StatefulWidget {
 }
 
 class _SignInScreenState extends State<SignInScreen> {
+  @override
+  void initState() {
+    super.initState();
+    trackScreen('sign_in');
+  }
+
   final TextEditingController _controller = TextEditingController();
   bool _busy = false;
   String? _error;

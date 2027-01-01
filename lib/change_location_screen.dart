@@ -1,3 +1,5 @@
+import 'src/analytics.dart';
+
 import 'dart:async';
 import 'dart:convert';
 
@@ -120,6 +122,7 @@ class _ChangeLocationScreenState extends State<ChangeLocationScreen> {
   @override
   void initState() {
     super.initState();
+    trackScreen('change_location');
     _radiusKm = widget.initialRadiusKm;
     _fix = widget.initialFix;
     // Never show raw coordinates as the place name (older builds could

@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'phone_auth_service.dart';
+import 'src/analytics.dart';
 import 'sign_in_screen.dart';
 
 /// OTP entry: six boxed digits, resend countdown, verify CTA.
@@ -148,6 +149,7 @@ class _OtpScreenState extends State<OtpScreen> {
     });
     try {
       await service.confirmCode(_verificationId, code);
+      track('signin_succeeded');
       if (!mounted) return;
       Navigator.of(context).pop(true);
     } on PhoneAuthException catch (e) {
