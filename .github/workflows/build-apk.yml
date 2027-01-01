@@ -61,14 +61,15 @@ jobs:
 
       # compileSdk 37 is required by permission_handler_android and
       # sms_autofill; ubuntu-24.04 images ship platform 36, so install
-      # the matching platform (licences are pre-accepted on the runner).
+      # the matching platform. Android 37 is a minor-version SDK, so
+      # the package path is platforms;android-37.0 (not android-37).
       - name: Install Android platform 37
         run: |
           SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
           if [ -x "$SDKMANAGER" ]; then
-            yes | "$SDKMANAGER" "platforms;android-37"
+            yes | "$SDKMANAGER" "platforms;android-37.0"
           else
-            echo "::error::sdkmanager missing; cannot install platforms;android-37"
+            echo "::error::sdkmanager missing; cannot install platforms;android-37.0"
             exit 1
           fi
 
